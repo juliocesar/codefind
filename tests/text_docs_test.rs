@@ -4,8 +4,9 @@ use codefind::docs::{DEFAULT_IGNORED_DOCS, Section, is_doc, sections_from_text, 
 use codefind::headers::Entry;
 use codefind::lines::{LineMatch, lines_of, tree_of};
 use codefind::text::{
-    CODE_NOISE, IGNORED, PATH_NOISE, body_tokens_of, folded, holds, identifier_tokens_of, is_symbol_name, is_test_path,
-    path_tokens_of, query_of, stem_of, symbol_tokens_of, wants_test_results, words_of,
+    CODE_NOISE, IGNORED, PATH_NOISE, RUBY_NOISE, body_tokens_of, folded, holds, identifier_tokens_of, is_symbol_name,
+    is_test_path, path_tokens_of, query_of, ruby_body_tokens_of, stem_of, symbol_tokens_of, wants_test_results,
+    words_of,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -35,6 +36,34 @@ fn noise_and_ignored_tables_are_sorted_for_binary_search() {
     assert!(IGNORED.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(PATH_NOISE.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(CODE_NOISE.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(RUBY_NOISE.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn ruby_keywords_are_noise_only_in_ruby_bodies() {
+    let source = "def reroute\n  require 'dock'\n  yield parcel unless parcel.nil?\nrescue\n  return\nend\n";
+
+    let ruby = ruby_body_tokens_of(source);
+    let ruby_stems: Vec<&str> = ruby.stems.split(' ').collect();
+    for keyword in ["def", "nil", "require", "rescue", "unless", "yield"] {
+        assert!(
+            !ruby_stems.contains(&stem_of(keyword).as_str()),
+            "{keyword} kept in a ruby body"
+        );
+    }
+    assert!(!ruby_stems.contains(&"return"));
+    assert!(ruby_stems.contains(&"rerout"));
+    assert!(ruby_stems.contains(&"parcel"));
+
+    let other = body_tokens_of(source);
+    let other_stems: Vec<&str> = other.stems.split(' ').collect();
+    for keyword in ["def", "nil", "require", "rescue", "unless", "yield"] {
+        assert!(
+            other_stems.contains(&stem_of(keyword).as_str()),
+            "{keyword} dropped outside ruby"
+        );
+    }
+    assert!(!other_stems.contains(&"return"));
 }
 
 #[test]

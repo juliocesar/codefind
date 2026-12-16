@@ -179,6 +179,13 @@ fn is_body_source(path: &str) -> bool {
     )
 }
 
+fn is_ruby_body(path: &str) -> bool {
+    matches!(
+        Path::new(path).extension().and_then(|e| e.to_str()),
+        Some("rb" | "rake" | "gemspec" | "ru" | "jbuilder" | "erb")
+    )
+}
+
 fn unscoped<'a>(symbol: &'a str, symbols: &[&str]) -> &'a str {
     match symbol.rsplit_once("::") {
         Some((scope, member)) if symbols.contains(&scope) => member,
@@ -322,7 +329,11 @@ fn prepare_code_file(root: &Path, stat: &FileStat<'_>) -> PreparedFile {
                     Vec::new()
                 };
                 let body = if read_body {
-                    Some(text::body_tokens_of(&full_text))
+                    Some(if is_ruby_body(stat.path) {
+                        text::ruby_body_tokens_of(&full_text)
+                    } else {
+                        text::body_tokens_of(&full_text)
+                    })
                 } else {
                     None
                 };

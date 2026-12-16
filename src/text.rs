@@ -28,11 +28,8 @@ pub const CODE_NOISE: &[&str] = &[
     "const",
     "continue",
     "crate",
-    "def",
     "default",
     "else",
-    "elsif",
-    "ensure",
     "enum",
     "export",
     "extends",
@@ -50,15 +47,12 @@ pub const CODE_NOISE: &[&str] = &[
     "match",
     "mut",
     "new",
-    "nil",
     "null",
     "number",
     "private",
     "pub",
     "public",
     "readonly",
-    "require",
-    "rescue",
     "return",
     "self",
     "static",
@@ -72,13 +66,13 @@ pub const CODE_NOISE: &[&str] = &[
     "type",
     "typeof",
     "undefined",
-    "unless",
     "use",
     "var",
     "void",
     "while",
-    "yield",
 ];
+
+pub const RUBY_NOISE: &[&str] = &["def", "elsif", "ensure", "nil", "require", "rescue", "unless", "yield"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedQuery {
@@ -103,6 +97,10 @@ pub fn is_path_noise(word: &str) -> bool {
 
 pub fn is_code_noise(word: &str) -> bool {
     CODE_NOISE.binary_search(&word).is_ok()
+}
+
+pub fn is_ruby_noise(word: &str) -> bool {
+    is_code_noise(word) || RUBY_NOISE.binary_search(&word).is_ok()
 }
 
 fn is_combining_mark(ch: char) -> bool {
@@ -310,11 +308,19 @@ pub fn fts_clean(token: &str) -> String {
 }
 
 pub fn body_tokens_of(text: &str) -> BodyTokens {
+    body_tokens(text, is_code_noise)
+}
+
+pub fn ruby_body_tokens_of(text: &str) -> BodyTokens {
+    body_tokens(text, is_ruby_noise)
+}
+
+fn body_tokens(text: &str, is_noise: fn(&str) -> bool) -> BodyTokens {
     let mut exact_seen = HashSet::new();
     let mut exact = Vec::new();
     for token in identifier_tokens_of(text) {
         let clean = fts_clean(&token);
-        if clean.len() >= 3 && !is_all_digits(&clean) && !is_code_noise(&clean) && exact_seen.insert(clean.clone()) {
+        if clean.len() >= 3 && !is_all_digits(&clean) && !is_noise(&clean) && exact_seen.insert(clean.clone()) {
             exact.push(clean);
         }
     }
@@ -322,11 +328,11 @@ pub fn body_tokens_of(text: &str) -> BodyTokens {
     let mut stem_seen = HashSet::new();
     let mut stems = Vec::new();
     for word in words_of(text) {
-        if word.len() <= 1 || is_all_digits(&word) || is_code_noise(&word) {
+        if word.len() <= 1 || is_all_digits(&word) || is_noise(&word) {
             continue;
         }
         let stem = fts_clean(&stem_of(&word));
-        if stem.len() > 1 && !is_code_noise(&stem) && stem_seen.insert(stem.clone()) {
+        if stem.len() > 1 && !is_noise(&stem) && stem_seen.insert(stem.clone()) {
             stems.push(stem);
         }
     }
