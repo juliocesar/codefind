@@ -181,20 +181,32 @@ $ codefind --headers-json src/auth/session.ts
 [{"path":"src/auth/session.ts","header":"Mints and verifies signed session cookies with sliding expiration.","firstSentence":"Mints and verifies signed session cookies with sliding expiration."}]
 ```
 
-### Teaching your coding agent to use `codefind`
+## Sample instructions for `AGENTS.md` / `CLAUDE.md`
 
-Drop a short block like this into your repo's `AGENTS.md` or `CLAUDE.md`:
+Copy and paste this into your repository's `AGENTS.md` or `CLAUDE.md` so coding agents reach for `codefind` before running broad `grep` searches or opening files at random:
+
+````markdown
+## Find it before writing it
+
+**Before writing any code, search the codebase** to see whether what you need already exists somewhere it belongs better. Start with `codefind` for discovery, symbol lookup, rules, folder outlines, and import graphs (use `Grep` or `rg` only for exact regex or literal matches):
+
+```bash
+codefind retry backoff                      # search headers, symbols, bodies, and docs
+codefind session --code --in src/auth       # code only, scoped to a folder
+codefind --near createSession               # definition, imports, and importers
+codefind --tree src/jobs                    # every file in a folder with its summary
+```
+
+Pass 2 to 4 domain words or an exact symbol name (`--docs` for markdown rules only, `--full` for whole headers and paragraphs, `--limit <n>` for more hits, `--tests` with `--near` to include test importers). Only open a file for what the result does not already show.
+````
+
+If your team also wants to adopt opening file headers for sharper ranking and `--tree` summaries, append this paragraph to the block above:
 
 ```markdown
-## Code discovery
-
-Start with `codefind` for discovery, symbol lookups, folder outlines, and import graphs.
-Use `rg` / `Grep` only for exact literal strings or regexes.
-
-- `codefind <2 to 4 words>` (add `--code`, `--docs`, `--in <dir>`, `--full`, `--limit <n>`)
-- `codefind --near <file or symbol>` (add `--tests` to include test importers)
-- `codefind --tree <dir>`
+Every source file opens with a header comment whose first sentence says what it is for, standing alone in under 200 characters, and whose rest says the non-obvious reason it is shaped that way. Update a file's header in the same change when adding a module or changing its responsibility.
 ```
+
+You can enforce that convention in CI with `codefind --headers-json` (which returns `path`, `header`, and `firstSentence` for every tracked file in one fast call).
 
 ## Install
 
