@@ -2,8 +2,8 @@
 //!
 //! Reads only the first 16,384 bytes of each file, since a header sits at the top or nowhere and
 //! datasets can be megabytes. Supports C-style blocks, line and doc slashes, HTML comments, SQL
-//! dashes, hash comments on shell, config or shebang files, and Python triple-quoted module
-//! docstrings.
+//! dashes, hash comments on shell, config or shebang files, Python triple-quoted module
+//! docstrings, and Ruby comment blocks above the first class or module once magic comments are skipped.
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -121,6 +121,67 @@ fn python_docstring_open(trimmed: &str) -> Option<(&'static str, &str)> {
     }
 }
 
+fn is_ruby_source(path: &str) -> bool {
+    path.ends_with(".rb")
+        || path.ends_with(".rake")
+        || path.ends_with(".gemspec")
+        || path.ends_with(".ru")
+        || path.ends_with("Gemfile")
+        || path.ends_with("Rakefile")
+}
+
+fn is_ruby_directive(comment: &str) -> bool {
+    let lower = comment.trim().to_ascii_lowercase();
+    lower == ":nodoc:"
+        || lower.starts_with("-*-")
+        || lower.starts_with("rubocop:")
+        || lower.starts_with("typed:")
+        || lower.starts_with("frozen_string_literal:")
+        || lower.starts_with("encoding:")
+        || lower.starts_with("coding:")
+        || lower.starts_with("warn_indent:")
+        || lower.starts_with("shareable_constant_value:")
+}
+
+fn ruby_header_of(lines: &[&str]) -> String {
+    let mut block: Vec<&str> = Vec::new();
+    let mut generated = false;
+
+    for line in lines {
+        let trimmed = trim_js(line);
+        if let Some(comment) = trimmed.strip_prefix('#') {
+            let comment = strip_one_js_whitespace(comment);
+            if generated || is_ruby_directive(comment) {
+                continue;
+            }
+            if comment.trim_start().starts_with("==") {
+                generated = true;
+                block.clear();
+                continue;
+            }
+            block.push(comment);
+            continue;
+        }
+
+        generated = false;
+        let header = squeezed(&block.join(" "));
+        if !header.is_empty() {
+            return header;
+        }
+        block.clear();
+
+        let is_preamble = trimmed.is_empty()
+            || trimmed.starts_with("require ")
+            || trimmed.starts_with("require_relative ")
+            || trimmed.starts_with("module ");
+        if !is_preamble {
+            return String::new();
+        }
+    }
+
+    squeezed(&block.join(" "))
+}
+
 pub fn read_opening(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut buf = [0u8; OPENING_BYTES];
@@ -148,6 +209,10 @@ pub fn header_of(path: &str, text: &str) -> String {
         None => &[],
     };
     let first = rest.first().map(|line| trim_js(line)).unwrap_or("");
+
+    if is_ruby_source(path) {
+        return ruby_header_of(rest);
+    }
 
     if first.starts_with("/*") {
         let joined = rest.join("\n");

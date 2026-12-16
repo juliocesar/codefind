@@ -408,7 +408,7 @@ fn write_neighbourhood<W: Write>(
     if let Some(sym) = symbol {
         let filtered: Vec<graph::Edge> = importers
             .into_iter()
-            .filter(|edge| edge.names.iter().any(|n| n == sym))
+            .filter(|edge| edge.names.iter().any(|n| graph::names_symbol(n, sym)))
             .collect();
         let title = format!("uses {sym}");
         write_edges(handle, header_map, &title, &filtered, show_tests)?;
@@ -448,7 +448,7 @@ fn run_near(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let definitions = if text::is_identifier(asked) {
+    let definitions = if text::is_symbol_name(asked) {
         graph::definitions_of(&graph, asked)
     } else {
         Vec::new()
@@ -513,7 +513,7 @@ fn run_search(
 
     if !args.docs {
         for word in &args.positionals {
-            if text::is_identifier(word) && word.bytes().any(|b| b.is_ascii_uppercase() || b == b'_') {
+            if text::is_symbol_name(word) && word.bytes().any(|b| b.is_ascii_uppercase() || b == b'_') {
                 let defs = index
                     .indexed_definitions_of(word)
                     .map_err(|err| format!("failed to look up symbol {word}: {err}"))?;

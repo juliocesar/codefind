@@ -1,4 +1,4 @@
-//! Product-agnostic tests for import graph resolution, tsconfig path aliases, Rust modules, and --near CLI output.
+//! Product-agnostic tests for import graph resolution, tsconfig path aliases, Rust modules, Ruby constants, and --near CLI output.
 
 use codefind::graph::{Definition, Edge, definitions_of, graph_of, importers_of, imports_of};
 use std::fs;
@@ -462,6 +462,89 @@ fn cli_near_formats_file_symbol_and_tests_filter() {
         String::from_utf8(missing_out.stdout).expect("utf8"),
         "No tracked code file or exported symbol named nonexistentSymbol.\n"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_ruby_constant_references_and_requires_to_defining_files() {
+    let dir = make_temp_dir("ruby");
+    let paths = write_tree(
+        &dir,
+        &[
+            ("app/models/application_record.rb", "class ApplicationRecord; end\n"),
+            (
+                "app/models/billing.rb",
+                "module Billing\n  def self.table_name_prefix; end\nend\n",
+            ),
+            (
+                "app/models/billing/invoice.rb",
+                "module Billing\n  class Invoice < ApplicationRecord\n    STATUSES = %w[draft paid].freeze\n    scope :overdue, -> { where(paid: false) }\n    def self.build(attrs); end\n    def charge!; end\n  end\nend\n",
+            ),
+            (
+                "app/models/billing/refund.rb",
+                "module Billing\n  class Refund\n    def call(id)\n      Invoice.overdue\n      Invoice.where(id: id)\n      Invoice::STATUSES\n    end\n  end\nend\n",
+            ),
+            (
+                "app/services/dunning.rb",
+                "require_relative \"../../lib/mailer_client\"\nrequire \"ledger\"\nrequire \"json\"\n\nclass Dunning\n  def run\n    Billing::Invoice.build({})\n    Billing.table_name_prefix\n    String.new\n    MailerClient.new\n  end\nend\n",
+            ),
+            ("lib/billing_ext.rb", "module Billing\n  EXT = 1\nend\n"),
+            ("lib/billing_more.rb", "module Billing\n  MORE = 1\nend\n"),
+            ("lib/ledger.rb", "module Ledger\n  VERSION = \"1\"\nend\n"),
+            ("lib/mailer_client.rb", "class MailerClient; end\n"),
+            (
+                "spec/models/billing/invoice_spec.rb",
+                "RSpec.describe Billing::Invoice do\nend\n",
+            ),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+    let invoice = "app/models/billing/invoice.rb";
+
+    assert_eq!(
+        imports_of(&graph, "app/services/dunning.rb"),
+        vec![
+            edge("app/models/billing.rb", &["Billing", "table_name_prefix"]),
+            edge(invoice, &["Billing::Invoice", "build"]),
+            edge("lib/ledger.rb", &["*"]),
+            edge("lib/mailer_client.rb", &["*", "MailerClient"]),
+        ]
+    );
+    assert_eq!(
+        imports_of(&graph, "app/models/billing/refund.rb"),
+        vec![edge(
+            invoice,
+            &["Billing::Invoice", "overdue", "Billing::Invoice::STATUSES"]
+        )]
+    );
+    assert_eq!(
+        importers_of(&graph, invoice),
+        vec![
+            edge(
+                "app/models/billing/refund.rb",
+                &["Billing::Invoice", "overdue", "Billing::Invoice::STATUSES"]
+            ),
+            edge("app/services/dunning.rb", &["Billing::Invoice", "build"]),
+            edge("spec/models/billing/invoice_spec.rb", &["Billing::Invoice"]),
+        ]
+    );
+
+    let class_def = vec![Definition {
+        path: invoice.to_owned(),
+        line: 2,
+    }];
+    assert_eq!(definitions_of(&graph, "Invoice"), class_def);
+    assert_eq!(definitions_of(&graph, "Billing::Invoice"), class_def);
+    assert_eq!(
+        definitions_of(&graph, "charge!"),
+        vec![Definition {
+            path: invoice.to_owned(),
+            line: 6,
+        }]
+    );
+    assert_eq!(graph.unresolved, 0);
 
     let _ = fs::remove_dir_all(&dir);
 }

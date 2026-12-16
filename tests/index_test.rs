@@ -785,3 +785,51 @@ fn cli_search_flags_symbol_definitions_and_help_exit_codes() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn indexes_ruby_constants_under_qualified_and_bare_names() {
+    let root = make_temp_dir("ruby");
+    let path = "app/models/billing/invoice.rb";
+    write_file(
+        &root,
+        path,
+        "# frozen_string_literal: true\n\nmodule Billing\n  class Invoice\n    STATUSES = %w[draft].freeze\n    def charge!; end\n  end\nend\n",
+    );
+
+    let mut index = open_index(&root.join(".cache/codefind.db")).expect("open index");
+    index.sync_index(&root, &[path.to_owned()]).expect("sync");
+
+    let class_def = vec![SymbolDefinition {
+        path: path.to_owned(),
+        line: 4,
+    }];
+    assert_eq!(index.indexed_definitions_of("Invoice").expect("bare"), class_def);
+    assert_eq!(
+        index.indexed_definitions_of("Billing::Invoice").expect("qualified"),
+        class_def
+    );
+    assert_eq!(
+        index.indexed_definitions_of("STATUSES").expect("constant"),
+        vec![SymbolDefinition {
+            path: path.to_owned(),
+            line: 5,
+        }]
+    );
+    assert!(index.indexed_definitions_of("voice").expect("partial").is_empty());
+
+    assert_eq!(fts_count(index.conn(), "header_fts", "exact_symbols : \"invoice\""), 1);
+    assert_eq!(fts_count(index.conn(), "header_fts", "exact_symbols : \"statuses\""), 1);
+    assert_eq!(fts_count(index.conn(), "body_fts", "body_stems : \"draft\""), 1);
+
+    assert_eq!(
+        index.indexed_headers_of(None).expect("headers"),
+        vec![IndexedHeader {
+            path: path.to_owned(),
+            header: String::new(),
+            first_sentence: String::new(),
+            summary: "exports: Billing::Invoice, STATUSES, charge!".to_owned(),
+        }]
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

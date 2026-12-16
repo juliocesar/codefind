@@ -1,4 +1,4 @@
-//! Product-agnostic tests for tree-sitter symbol and import extraction across TS, JS, Rust, Python, Go, and Swift.
+//! Product-agnostic tests for tree-sitter symbol and import extraction across TS, JS, Rust, Python, Ruby, Go, and Swift.
 
 use codefind::lang::{ExportedSymbol, ImportStmt, extract_exports, extract_imports, spec_for_path};
 
@@ -21,8 +21,30 @@ fn imp(specifier: &str, names: &[&str], reexport: bool, line: usize) -> ImportSt
 #[test]
 fn registry_maps_expected_extensions_case_insensitively() {
     for path in [
-        "a.ts", "a.mts", "a.cts", "a.tsx", "a.js", "a.mjs", "a.cjs", "a.jsx", "a.rs", "a.py", "a.pyi", "a.go",
-        "a.swift", "a.TSX", "a.RS", "a.PY", "a.GO", "a.SWIFT",
+        "a.ts",
+        "a.mts",
+        "a.cts",
+        "a.tsx",
+        "a.js",
+        "a.mjs",
+        "a.cjs",
+        "a.jsx",
+        "a.rs",
+        "a.py",
+        "a.pyi",
+        "a.go",
+        "a.swift",
+        "a.TSX",
+        "a.RS",
+        "a.PY",
+        "a.GO",
+        "a.SWIFT",
+        "a.rb",
+        "a.rake",
+        "a.gemspec",
+        "a.ru",
+        "a.jbuilder",
+        "a.RB",
     ] {
         assert!(spec_for_path(path).is_some(), "expected spec for {path}");
     }
@@ -780,6 +802,132 @@ import func Darwin.C.sqrt
             imp("Darwin.C", &["sqrt"], false, 5),
             imp("App", &["*"], false, 6),
             imp("Core", &["*"], true, 7),
+        ]
+    );
+}
+
+#[test]
+fn ruby_exports_qualified_constants_and_public_methods_only() {
+    let source = r#"
+# frozen_string_literal: true
+require "json"
+require_relative "ledger/entry"
+
+module Billing
+  class Invoice < ApplicationRecord
+    STATUSES = %w[draft paid].freeze
+    Line = Struct.new(:amount)
+    attr_reader :total, :currency
+    scope :overdue, -> { where(paid: false) }
+
+    def self.build(attrs); end
+
+    class << self
+      def import(rows); end
+
+      private
+
+      def parse(row); end
+    end
+
+    def initialize(total); end
+    def charge!(card); end
+    def paid?; end
+    def legacy_total; end
+    private :legacy_total
+    memoize def tax; end
+    private def rounding; end
+
+    private
+
+    def audit; end
+    attr_writer :secret
+  end
+
+  class Invoice::Refund; end
+end
+
+def top_level_helper; end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/billing/invoice.rb", source),
+        vec![
+            sym("Billing::Invoice", 7),
+            sym("Billing::Invoice::STATUSES", 8),
+            sym("Billing::Invoice::Line", 9),
+            sym("total", 10),
+            sym("currency", 10),
+            sym("overdue", 11),
+            sym("build", 13),
+            sym("import", 16),
+            sym("charge!", 24),
+            sym("paid?", 25),
+            sym("tax", 28),
+            sym("Billing::Invoice::Refund", 37),
+            sym("top_level_helper", 40),
+        ]
+    );
+}
+
+#[test]
+fn ruby_exports_keep_modules_that_hold_more_than_nested_definitions() {
+    let namespace_only = "module Outer\n  module Inner\n    class Leaf; end\n  end\nend\n";
+    assert_eq!(
+        extract_exports("lib/outer/inner/leaf.rb", namespace_only),
+        vec![sym("Outer::Inner::Leaf", 3)]
+    );
+
+    let real_module = "module Outer\n  LIMIT = 3\n  def self.configure; end\n  private_constant :LIMIT\nend\n";
+    assert_eq!(
+        extract_exports("lib/outer.rb", real_module),
+        vec![sym("Outer", 1), sym("configure", 3)]
+    );
+
+    let rake = "def seed_helper; end\n\nnamespace :db do\n  task seed: :environment do\n  end\nend\n";
+    assert_eq!(
+        extract_exports("lib/tasks/seed.rake", rake),
+        vec![sym("seed_helper", 1)]
+    );
+}
+
+#[test]
+fn ruby_imports_requires_and_constant_references_with_lexical_nesting() {
+    let source = r#"
+require "json"
+require_relative "ledger/entry"
+require_relative "../shared"
+
+module Billing
+  class Invoice < Base
+    include Auditable
+    LIMIT = Ledger::MAX
+
+    def charge!
+      Gateway.charge(total)
+      Gateway.refund(total)
+      ::Audit::Log.record(self)
+      Ledger::Entry.new
+    rescue Gateway::Error
+      nil
+    end
+  end
+end
+"#;
+
+    assert_eq!(
+        extract_imports("app/models/billing/invoice.rb", source),
+        vec![
+            imp("json", &["*"], false, 2),
+            imp("./ledger/entry", &["*"], false, 3),
+            imp("../shared", &["*"], false, 4),
+            imp("const:Billing|Base", &[], false, 7),
+            imp("const:Billing::Invoice|Auditable", &[], false, 8),
+            imp("const:Billing::Invoice|Ledger::MAX", &[], false, 9),
+            imp("const:Billing::Invoice|Gateway", &["charge", "refund"], false, 12),
+            imp("const:Billing::Invoice|::Audit::Log", &["record"], false, 14),
+            imp("const:Billing::Invoice|Ledger::Entry", &["new"], false, 15),
+            imp("const:Billing::Invoice|Gateway::Error", &[], false, 16),
         ]
     );
 }

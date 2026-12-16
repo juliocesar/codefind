@@ -4,8 +4,8 @@ use codefind::docs::{DEFAULT_IGNORED_DOCS, Section, is_doc, sections_from_text, 
 use codefind::headers::Entry;
 use codefind::lines::{LineMatch, lines_of, tree_of};
 use codefind::text::{
-    CODE_NOISE, IGNORED, PATH_NOISE, body_tokens_of, folded, holds, identifier_tokens_of, is_test_path, path_tokens_of,
-    query_of, stem_of, symbol_tokens_of, wants_test_results, words_of,
+    CODE_NOISE, IGNORED, PATH_NOISE, body_tokens_of, folded, holds, identifier_tokens_of, is_symbol_name, is_test_path,
+    path_tokens_of, query_of, stem_of, symbol_tokens_of, wants_test_results, words_of,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -156,6 +156,21 @@ fn detects_test_paths_and_test_queries() {
     assert!(is_test_path("tests/unit.rs"));
     assert!(is_test_path("src/widget.test.tsx"));
     assert!(!is_test_path("pkg/src/queue.ts"));
+    assert!(is_test_path("spec/models/user_spec.rb"));
+    assert!(is_test_path("spec/support/helpers.rb"));
+    assert!(is_test_path("engines/billing/spec/factories/invoices.rb"));
+    assert!(is_test_path("app/models/user_test.rb"));
+    assert!(!is_test_path("spec/openapi.yaml"));
+    assert!(!is_test_path("app/models/spec.rb"));
+
+    assert!(is_symbol_name("createSession"));
+    assert!(is_symbol_name("Billing::Invoice"));
+    assert!(is_symbol_name("paid?"));
+    assert!(is_symbol_name("charge!"));
+    assert!(!is_symbol_name(""));
+    assert!(!is_symbol_name("Billing::"));
+    assert!(!is_symbol_name("two words"));
+    assert!(!is_symbol_name("src/auth.ts"));
 
     assert!(!wants_test_results(&["solv", "queue"], ""));
     assert!(wants_test_results(&["solv", "test"], ""));

@@ -13,7 +13,9 @@ pub const IGNORED: &[&str] = &[
     "what", "when", "where", "which", "who", "why", "with",
 ];
 
-pub const PATH_NOISE: &[&str] = &["cjs", "js", "json", "md", "mjs", "mts", "rs", "sql", "src", "ts", "tsx"];
+pub const PATH_NOISE: &[&str] = &[
+    "cjs", "erb", "js", "json", "md", "mjs", "mts", "rb", "rs", "sql", "src", "ts", "tsx",
+];
 
 pub const CODE_NOISE: &[&str] = &[
     "async",
@@ -26,8 +28,11 @@ pub const CODE_NOISE: &[&str] = &[
     "const",
     "continue",
     "crate",
+    "def",
     "default",
     "else",
+    "elsif",
+    "ensure",
     "enum",
     "export",
     "extends",
@@ -45,12 +50,15 @@ pub const CODE_NOISE: &[&str] = &[
     "match",
     "mut",
     "new",
+    "nil",
     "null",
     "number",
     "private",
     "pub",
     "public",
     "readonly",
+    "require",
+    "rescue",
     "return",
     "self",
     "static",
@@ -64,10 +72,12 @@ pub const CODE_NOISE: &[&str] = &[
     "type",
     "typeof",
     "undefined",
+    "unless",
     "use",
     "var",
     "void",
     "while",
+    "yield",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,6 +269,11 @@ pub fn symbol_tokens_of<S: AsRef<str>>(symbols: &[S]) -> Vec<String> {
     out
 }
 
+pub fn is_symbol_name(text: &str) -> bool {
+    let core = text.strip_suffix(['?', '!']).unwrap_or(text);
+    !core.is_empty() && core.split("::").all(is_identifier)
+}
+
 pub fn is_identifier(text: &str) -> bool {
     let mut bytes = text.bytes();
     let Some(first) = bytes.next() else {
@@ -396,6 +411,9 @@ pub fn is_test_path(path: &str) -> bool {
         || path.contains("/tests/")
         || path.ends_with(".test.ts")
         || path.ends_with(".test.tsx")
+        || path.ends_with("_spec.rb")
+        || path.ends_with("_test.rb")
+        || ((path.starts_with("spec/") || path.contains("/spec/")) && path.ends_with(".rb"))
 }
 
 pub fn wants_test_results<S: AsRef<str>>(stems: &[S], within: &str) -> bool {
