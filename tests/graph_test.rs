@@ -474,73 +474,73 @@ fn resolves_ruby_constant_references_and_requires_to_defining_files() {
         &[
             ("app/models/application_record.rb", "class ApplicationRecord; end\n"),
             (
-                "app/models/billing.rb",
-                "module Billing\n  def self.table_name_prefix; end\nend\n",
+                "app/models/courier.rb",
+                "module Courier\n  def self.table_name_prefix; end\nend\n",
             ),
             (
-                "app/models/billing/invoice.rb",
-                "module Billing\n  class Invoice < ApplicationRecord\n    STATUSES = %w[draft paid].freeze\n    scope :overdue, -> { where(paid: false) }\n    def self.build(attrs); end\n    def charge!; end\n  end\nend\n",
+                "app/models/courier/parcel.rb",
+                "module Courier\n  class Parcel < ApplicationRecord\n    STATUSES = %w[draft paid].freeze\n    scope :delayed, -> { where(paid: false) }\n    def self.build(attrs); end\n    def charge!; end\n  end\nend\n",
             ),
             (
-                "app/models/billing/refund.rb",
-                "module Billing\n  class Refund\n    def call(id)\n      Invoice.overdue\n      Invoice.where(id: id)\n      Invoice::STATUSES\n    end\n  end\nend\n",
+                "app/models/courier/reroute.rb",
+                "module Courier\n  class Reroute\n    def call(id)\n      Parcel.delayed\n      Parcel.where(id: id)\n      Parcel::STATUSES\n    end\n  end\nend\n",
             ),
             (
-                "app/services/dunning.rb",
-                "require_relative \"../../lib/mailer_client\"\nrequire \"ledger\"\nrequire \"json\"\n\nclass Dunning\n  def run\n    Billing::Invoice.build({})\n    Billing.table_name_prefix\n    String.new\n    MailerClient.new\n  end\nend\n",
+                "app/services/route_planner.rb",
+                "require_relative \"../../lib/tracking_client\"\nrequire \"ledger\"\nrequire \"json\"\n\nclass RoutePlanner\n  def run\n    Courier::Parcel.build({})\n    Courier.table_name_prefix\n    String.new\n    TrackingClient.new\n  end\nend\n",
             ),
-            ("lib/billing_ext.rb", "module Billing\n  EXT = 1\nend\n"),
-            ("lib/billing_more.rb", "module Billing\n  MORE = 1\nend\n"),
+            ("lib/courier_ext.rb", "module Courier\n  EXT = 1\nend\n"),
+            ("lib/courier_more.rb", "module Courier\n  MORE = 1\nend\n"),
             ("lib/ledger.rb", "module Ledger\n  VERSION = \"1\"\nend\n"),
-            ("lib/mailer_client.rb", "class MailerClient; end\n"),
+            ("lib/tracking_client.rb", "class TrackingClient; end\n"),
             (
-                "spec/models/billing/invoice_spec.rb",
-                "RSpec.describe Billing::Invoice do\nend\n",
+                "spec/models/courier/parcel_spec.rb",
+                "RSpec.describe Courier::Parcel do\nend\n",
             ),
         ],
     );
 
     let graph = graph_of(&dir, &paths);
-    let invoice = "app/models/billing/invoice.rb";
+    let parcel = "app/models/courier/parcel.rb";
 
     assert_eq!(
-        imports_of(&graph, "app/services/dunning.rb"),
+        imports_of(&graph, "app/services/route_planner.rb"),
         vec![
-            edge("app/models/billing.rb", &["Billing", "table_name_prefix"]),
-            edge(invoice, &["Billing::Invoice", "build"]),
+            edge("app/models/courier.rb", &["Courier", "table_name_prefix"]),
+            edge(parcel, &["Courier::Parcel", "build"]),
             edge("lib/ledger.rb", &["*"]),
-            edge("lib/mailer_client.rb", &["*", "MailerClient"]),
+            edge("lib/tracking_client.rb", &["*", "TrackingClient"]),
         ]
     );
     assert_eq!(
-        imports_of(&graph, "app/models/billing/refund.rb"),
+        imports_of(&graph, "app/models/courier/reroute.rb"),
         vec![edge(
-            invoice,
-            &["Billing::Invoice", "overdue", "Billing::Invoice::STATUSES"]
+            parcel,
+            &["Courier::Parcel", "delayed", "Courier::Parcel::STATUSES"]
         )]
     );
     assert_eq!(
-        importers_of(&graph, invoice),
+        importers_of(&graph, parcel),
         vec![
             edge(
-                "app/models/billing/refund.rb",
-                &["Billing::Invoice", "overdue", "Billing::Invoice::STATUSES"]
+                "app/models/courier/reroute.rb",
+                &["Courier::Parcel", "delayed", "Courier::Parcel::STATUSES"]
             ),
-            edge("app/services/dunning.rb", &["Billing::Invoice", "build"]),
-            edge("spec/models/billing/invoice_spec.rb", &["Billing::Invoice"]),
+            edge("app/services/route_planner.rb", &["Courier::Parcel", "build"]),
+            edge("spec/models/courier/parcel_spec.rb", &["Courier::Parcel"]),
         ]
     );
 
     let class_def = vec![Definition {
-        path: invoice.to_owned(),
+        path: parcel.to_owned(),
         line: 2,
     }];
-    assert_eq!(definitions_of(&graph, "Invoice"), class_def);
-    assert_eq!(definitions_of(&graph, "Billing::Invoice"), class_def);
+    assert_eq!(definitions_of(&graph, "Parcel"), class_def);
+    assert_eq!(definitions_of(&graph, "Courier::Parcel"), class_def);
     assert_eq!(
         definitions_of(&graph, "charge!"),
         vec![Definition {
-            path: invoice.to_owned(),
+            path: parcel.to_owned(),
             line: 6,
         }]
     );

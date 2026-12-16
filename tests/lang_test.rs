@@ -813,12 +813,12 @@ fn ruby_exports_qualified_constants_and_public_methods_only() {
 require "json"
 require_relative "ledger/entry"
 
-module Billing
-  class Invoice < ApplicationRecord
+module Courier
+  class Parcel < ApplicationRecord
     STATUSES = %w[draft paid].freeze
     Line = Struct.new(:amount)
     attr_reader :total, :currency
-    scope :overdue, -> { where(paid: false) }
+    scope :delayed, -> { where(paid: false) }
 
     def self.build(attrs); end
 
@@ -844,27 +844,27 @@ module Billing
     attr_writer :secret
   end
 
-  class Invoice::Refund; end
+  class Parcel::Reroute; end
 end
 
 def top_level_helper; end
 "#;
 
     assert_eq!(
-        extract_exports("app/models/billing/invoice.rb", source),
+        extract_exports("app/models/courier/parcel.rb", source),
         vec![
-            sym("Billing::Invoice", 7),
-            sym("Billing::Invoice::STATUSES", 8),
-            sym("Billing::Invoice::Line", 9),
+            sym("Courier::Parcel", 7),
+            sym("Courier::Parcel::STATUSES", 8),
+            sym("Courier::Parcel::Line", 9),
             sym("total", 10),
             sym("currency", 10),
-            sym("overdue", 11),
+            sym("delayed", 11),
             sym("build", 13),
             sym("import", 16),
             sym("charge!", 24),
             sym("paid?", 25),
             sym("tax", 28),
-            sym("Billing::Invoice::Refund", 37),
+            sym("Courier::Parcel::Reroute", 37),
             sym("top_level_helper", 40),
         ]
     );
@@ -898,17 +898,17 @@ require "json"
 require_relative "ledger/entry"
 require_relative "../shared"
 
-module Billing
-  class Invoice < Base
+module Courier
+  class Parcel < Base
     include Auditable
     LIMIT = Ledger::MAX
 
     def charge!
-      Gateway.charge(total)
-      Gateway.refund(total)
+      Carrier.charge(total)
+      Carrier.reroute(total)
       ::Audit::Log.record(self)
       Ledger::Entry.new
-    rescue Gateway::Error
+    rescue Carrier::Error
       nil
     end
   end
@@ -916,18 +916,18 @@ end
 "#;
 
     assert_eq!(
-        extract_imports("app/models/billing/invoice.rb", source),
+        extract_imports("app/models/courier/parcel.rb", source),
         vec![
             imp("json", &["*"], false, 2),
             imp("./ledger/entry", &["*"], false, 3),
             imp("../shared", &["*"], false, 4),
-            imp("const:Billing|Base", &[], false, 7),
-            imp("const:Billing::Invoice|Auditable", &[], false, 8),
-            imp("const:Billing::Invoice|Ledger::MAX", &[], false, 9),
-            imp("const:Billing::Invoice|Gateway", &["charge", "refund"], false, 12),
-            imp("const:Billing::Invoice|::Audit::Log", &["record"], false, 14),
-            imp("const:Billing::Invoice|Ledger::Entry", &["new"], false, 15),
-            imp("const:Billing::Invoice|Gateway::Error", &[], false, 16),
+            imp("const:Courier|Base", &[], false, 7),
+            imp("const:Courier::Parcel|Auditable", &[], false, 8),
+            imp("const:Courier::Parcel|Ledger::MAX", &[], false, 9),
+            imp("const:Courier::Parcel|Carrier", &["charge", "reroute"], false, 12),
+            imp("const:Courier::Parcel|::Audit::Log", &["record"], false, 14),
+            imp("const:Courier::Parcel|Ledger::Entry", &["new"], false, 15),
+            imp("const:Courier::Parcel|Carrier::Error", &[], false, 16),
         ]
     );
 }

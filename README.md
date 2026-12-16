@@ -108,10 +108,10 @@ Every technical choice in `codefind` trades complexity for speed, determinism, a
   - **JavaScript and JSX** (`.js`, `.mjs`, `.cjs`, `.jsx`, including CommonJS)
   - **Rust** (`.rs`, including `pub`, `pub(crate)`, inherent `impl` methods, `#[macro_export]`, `mod`, `use crate::`/`super::`/`self::`)
   - **Python** (`.py`, `.pyi`, including decorators, `__all__`, and leading triple-quoted module docstrings)
-  - **Ruby** (`.rb`, `.rake`, `.gemspec`, `.ru`, `.jbuilder`; classes, modules, and constants under their qualified names such as `Billing::Invoice`, public methods, `attr_*` readers, and `scope`s, honouring `private` / `protected` sections; `.erb` templates are indexed by body)
+  - **Ruby** (`.rb`, `.rake`, `.gemspec`, `.ru`, `.jbuilder`; classes, modules, and constants under their qualified names such as `Courier::Parcel`, public methods, `attr_*` readers, and `scope`s, honouring `private` / `protected` sections; `.erb` templates are indexed by body)
   - **Go** (`.go`, capitalized declarations and grouped specs)
   - **Swift** (`.swift`, `public`/`open` declarations and extensions)
-- **Ruby edges come from constant references, not imports.** A Rails app autoloads, so `--near` treats every reference to a constant another file defines as an edge, resolved through the lexical nesting the way Ruby does (`Invoice` inside `module Billing` finds `Billing::Invoice` first). When several files reopen the same module, the one at the conventional path (`billing/invoice.rb`) wins. A class method called directly on a constant (`Invoice.overdue`) is credited by name, so `--near overdue` lists its callers. Calls on instances (`invoice.charge!`) are not traced, because that needs type information: `--near charge!` shows where the method is defined and which files use the constants of the file that defines it.
+- **Ruby edges come from constant references, not imports.** A Rails app autoloads, so `--near` treats every reference to a constant another file defines as an edge, resolved through the lexical nesting the way Ruby does (`Parcel` inside `module Courier` finds `Courier::Parcel` first). When several files reopen the same module, the one at the conventional path (`courier/parcel.rb`) wins. A class method called directly on a constant (`Parcel.delayed`) is credited by name, so `--near delayed` lists its callers. Calls on instances (`parcel.charge!`) are not traced, because that needs type information: `--near charge!` shows where the method is defined and which files use the constants of the file that defines it.
 - **File headers are a progressive enhancement.** `codefind` works out of the box on repositories with zero file headers by indexing paths, `tree-sitter` exports, and bodies, falling back to `exports: foo, bar, baz` for summaries. If a repo adopts short opening header comments whose first sentence explains what the file is for, ranking and `--tree` summaries get sharper automatically.
 
 ## Usage
@@ -167,18 +167,18 @@ src/auth/session.ts
 Trace a Ruby class by bare or qualified name (callers come from constant references):
 
 ```bash
-$ codefind --near Invoice
-Invoice is defined at app/models/billing/invoice.rb:4
-app/models/billing/invoice.rb
-    Tracks what a customer owes for one billing period.
+$ codefind --near Parcel
+Parcel is defined at app/models/courier/parcel.rb:4
+app/models/courier/parcel.rb
+    Tracks one package from pickup to delivery.
   imports (1):
     app/models/application_record.rb  [ApplicationRecord]
         Base class for every model.
-  uses Invoice (2, and 1 tests):
-    app/models/billing/refund.rb  [Billing::Invoice, overdue]
-        Reverses a paid invoice back to the original card.
-    app/services/dunning.rb  [Billing::Invoice, build]
-        Emails customers whose invoices are past due.
+  uses Parcel (2, and 1 tests):
+    app/models/courier/reroute.rb  [Courier::Parcel, delayed]
+        Sends a parcel back out on a different route.
+    app/services/route_planner.rb  [Courier::Parcel, build]
+        Assigns waiting parcels to drivers.
 ```
 
 Outline a directory without opening its files:

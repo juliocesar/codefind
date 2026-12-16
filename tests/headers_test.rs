@@ -288,7 +288,7 @@ fn extracts_ruby_headers_past_magic_comments_requires_and_module_wrappers() {
     assert_eq!(
         header_of(
             "app/services/charge.rb",
-            "# typed: strict\nrequire \"json\"\n\nmodule Billing\n  # Charges cards.\n  class Charge\n  end\nend\n"
+            "# typed: strict\nrequire \"json\"\n\nmodule Courier\n  # Charges cards.\n  class Charge\n  end\nend\n"
         ),
         "Charges cards."
     );

@@ -158,17 +158,17 @@ fn detects_test_paths_and_test_queries() {
     assert!(!is_test_path("pkg/src/queue.ts"));
     assert!(is_test_path("spec/models/user_spec.rb"));
     assert!(is_test_path("spec/support/helpers.rb"));
-    assert!(is_test_path("engines/billing/spec/factories/invoices.rb"));
+    assert!(is_test_path("engines/courier/spec/factories/parcels.rb"));
     assert!(is_test_path("app/models/user_test.rb"));
     assert!(!is_test_path("spec/openapi.yaml"));
     assert!(!is_test_path("app/models/spec.rb"));
 
     assert!(is_symbol_name("createSession"));
-    assert!(is_symbol_name("Billing::Invoice"));
+    assert!(is_symbol_name("Courier::Parcel"));
     assert!(is_symbol_name("paid?"));
     assert!(is_symbol_name("charge!"));
     assert!(!is_symbol_name(""));
-    assert!(!is_symbol_name("Billing::"));
+    assert!(!is_symbol_name("Courier::"));
     assert!(!is_symbol_name("two words"));
     assert!(!is_symbol_name("src/auth.ts"));
 

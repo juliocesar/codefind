@@ -789,11 +789,11 @@ fn cli_search_flags_symbol_definitions_and_help_exit_codes() {
 #[test]
 fn indexes_ruby_constants_under_qualified_and_bare_names() {
     let root = make_temp_dir("ruby");
-    let path = "app/models/billing/invoice.rb";
+    let path = "app/models/courier/parcel.rb";
     write_file(
         &root,
         path,
-        "# frozen_string_literal: true\n\nmodule Billing\n  class Invoice\n    STATUSES = %w[draft].freeze\n    def charge!; end\n  end\nend\n",
+        "# frozen_string_literal: true\n\nmodule Courier\n  class Parcel\n    STATUSES = %w[draft].freeze\n    def charge!; end\n  end\nend\n",
     );
 
     let mut index = open_index(&root.join(".cache/codefind.db")).expect("open index");
@@ -803,9 +803,9 @@ fn indexes_ruby_constants_under_qualified_and_bare_names() {
         path: path.to_owned(),
         line: 4,
     }];
-    assert_eq!(index.indexed_definitions_of("Invoice").expect("bare"), class_def);
+    assert_eq!(index.indexed_definitions_of("Parcel").expect("bare"), class_def);
     assert_eq!(
-        index.indexed_definitions_of("Billing::Invoice").expect("qualified"),
+        index.indexed_definitions_of("Courier::Parcel").expect("qualified"),
         class_def
     );
     assert_eq!(
@@ -817,7 +817,7 @@ fn indexes_ruby_constants_under_qualified_and_bare_names() {
     );
     assert!(index.indexed_definitions_of("voice").expect("partial").is_empty());
 
-    assert_eq!(fts_count(index.conn(), "header_fts", "exact_symbols : \"invoice\""), 1);
+    assert_eq!(fts_count(index.conn(), "header_fts", "exact_symbols : \"parcel\""), 1);
     assert_eq!(fts_count(index.conn(), "header_fts", "exact_symbols : \"statuses\""), 1);
     assert_eq!(fts_count(index.conn(), "body_fts", "body_stems : \"draft\""), 1);
 
@@ -827,7 +827,7 @@ fn indexes_ruby_constants_under_qualified_and_bare_names() {
             path: path.to_owned(),
             header: String::new(),
             first_sentence: String::new(),
-            summary: "exports: Billing::Invoice, STATUSES, charge!".to_owned(),
+            summary: "exports: Courier::Parcel, STATUSES, charge!".to_owned(),
         }]
     );
 

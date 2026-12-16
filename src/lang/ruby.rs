@@ -3,7 +3,7 @@
 //! Ruby under Zeitwerk autoloading has no import statements, so every constant reference is emitted
 //! as a `const:<lexical nesting>|<reference>` import that the graph resolves against the constants
 //! other files define. Classes, modules, and constants export fully qualified names
-//! (`Billing::Invoice`) because that is how other files refer to them, while methods export bare.
+//! (`Courier::Parcel`) because that is how other files refer to them, while methods export bare.
 
 use super::{ExportedSymbol, ImportStmt};
 use std::collections::{HashMap, HashSet};
