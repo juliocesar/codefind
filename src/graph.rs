@@ -1,4 +1,4 @@
-//! Import graph resolution across workspace packages, tsconfig path aliases, relative paths, Rust modules, and Ruby constants.
+//! Import graph resolution across workspace packages, tsconfig path aliases, relative paths, Rust modules, Ruby constants, and Python modules.
 //!
 //! Follows named and wildcard re-exports up to a bounded depth with cycle protection so every edge
 //! lands on the file that defines each imported symbol.
@@ -88,6 +88,7 @@ enum FileKind {
     TsJs,
     Rust,
     Ruby,
+    Python,
     Other,
 }
 
@@ -105,6 +106,8 @@ fn file_kind(path: &str) -> FileKind {
         "rb" | "rake" | "gemspec" | "ru" | "jbuilder"
     ) {
         FileKind::Ruby
+    } else if ext.eq_ignore_ascii_case("py") || ext.eq_ignore_ascii_case("pyi") {
+        FileKind::Python
     } else {
         FileKind::Other
     }
@@ -1058,6 +1061,144 @@ fn resolve_ruby_import(
     }
 }
 
+const PYTHON_MODULE_SUFFIXES: &[&str] = &["/__init__.py", ".py", "/__init__.pyi", ".pyi"];
+
+enum PythonResolve {
+    Resolved(Vec<(String, Vec<String>)>),
+    Unresolved,
+    External,
+}
+
+fn python_dirs_of(paths: &[String]) -> HashSet<&str> {
+    let mut dirs = HashSet::new();
+    for path in paths {
+        if !matches!(file_kind(path), FileKind::Python) {
+            continue;
+        }
+        let mut dir = dirname_of(path);
+        while !dir.is_empty() && dirs.insert(dir) {
+            dir = dirname_of(dir);
+        }
+    }
+    dirs
+}
+
+fn python_module_file(dir: &str, segments: &[&str], tracked: &HashSet<&str>) -> Option<String> {
+    let stem = join_slash(dir, &segments.join("/"));
+    PYTHON_MODULE_SUFFIXES
+        .iter()
+        .map(|suffix| format!("{stem}{suffix}"))
+        .find(|candidate| tracked.contains(candidate.as_str()))
+}
+
+fn is_python_package(dir: &str, tracked: &HashSet<&str>) -> bool {
+    !dir.is_empty() && python_module_file(dir, &[], tracked).is_some_and(|file| file.contains("/__init__."))
+}
+
+fn python_source_roots(from: &str, tracked: &HashSet<&str>) -> Vec<String> {
+    let mut ancestors = vec![""];
+    let dir = dirname_of(from);
+    for (idx, _) in dir.match_indices('/') {
+        ancestors.push(&dir[..idx]);
+    }
+    if !dir.is_empty() {
+        ancestors.push(dir);
+    }
+
+    let mut roots = Vec::new();
+    for ancestor in ancestors {
+        if is_python_package(ancestor, tracked) {
+            continue;
+        }
+        roots.push(ancestor.to_owned());
+        roots.push(join_slash(ancestor, "src"));
+    }
+    roots
+}
+
+fn resolve_python_names(
+    dir: &str,
+    segments: &[&str],
+    names: &[String],
+    tracked: &HashSet<&str>,
+    python_dirs: &HashSet<&str>,
+) -> Option<Vec<(String, Vec<String>)>> {
+    let module = python_module_file(dir, segments, tracked);
+    let package_dir = join_slash(dir, &segments.join("/"));
+    if module.is_none() && !package_dir.is_empty() && !python_dirs.contains(package_dir.as_str()) {
+        return None;
+    }
+
+    let mut resolved = Vec::new();
+    let mut from_module = Vec::new();
+    let mut missing = false;
+    for name in names {
+        if name == "*" {
+            from_module.push(name.clone());
+        } else if let Some(submodule) = python_module_file(&package_dir, &[name.as_str()], tracked) {
+            resolved.push((submodule, vec!["*".to_owned()]));
+        } else if module.is_some() {
+            from_module.push(name.clone());
+        } else {
+            missing = true;
+        }
+    }
+    if let Some(module) = module
+        && !from_module.is_empty()
+    {
+        resolved.push((module, from_module));
+    }
+    if missing && resolved.is_empty() {
+        return None;
+    }
+    Some(resolved)
+}
+
+fn resolve_python_import(
+    stmt: &ImportStmt,
+    from: &str,
+    tracked: &HashSet<&str>,
+    python_dirs: &HashSet<&str>,
+) -> PythonResolve {
+    let dots = stmt.specifier.bytes().take_while(|&b| b == b'.').count();
+    let segments: Vec<&str> = stmt.specifier[dots..].split('.').filter(|s| !s.is_empty()).collect();
+
+    if dots > 0 {
+        let mut dir = dirname_of(from);
+        for _ in 1..dots {
+            if dir.is_empty() {
+                return PythonResolve::Unresolved;
+            }
+            dir = dirname_of(dir);
+        }
+        return match resolve_python_names(dir, &segments, &stmt.names, tracked, python_dirs) {
+            Some(resolved) => PythonResolve::Resolved(resolved),
+            None => PythonResolve::Unresolved,
+        };
+    }
+
+    let Some(&top) = segments.first() else {
+        return PythonResolve::External;
+    };
+    let mut known = false;
+    for root in python_source_roots(from, tracked) {
+        if python_module_file(&root, &[top], tracked).is_none()
+            && !python_dirs.contains(join_slash(&root, top).as_str())
+        {
+            continue;
+        }
+        known = true;
+        if let Some(resolved) = resolve_python_names(&root, &segments, &stmt.names, tracked, python_dirs) {
+            return PythonResolve::Resolved(resolved);
+        }
+    }
+    if known {
+        PythonResolve::Unresolved
+    } else {
+        PythonResolve::External
+    }
+}
+
 struct ParsedFile {
     path: String,
     exports: Vec<ExportedSymbol>,
@@ -1099,6 +1240,7 @@ pub fn graph_of(root: &Path, paths: &[String]) -> Graph {
 
     let exported = graph.exported.clone();
     let ruby_index = ruby_index_of(paths, &exported);
+    let python_dirs = python_dirs_of(paths);
 
     for file in parsed {
         let mut statements = Vec::new();
@@ -1148,6 +1290,32 @@ pub fn graph_of(root: &Path, paths: &[String]) -> Graph {
                         });
                     }
                 }
+                FileKind::Python => match resolve_python_import(stmt, &file.path, &tracked, &python_dirs) {
+                    PythonResolve::Resolved(resolved) => {
+                        let in_init = filename_of(&file.path).starts_with("__init__.");
+                        let star_import = stmt.names.iter().any(|name| name == "*");
+                        for (target, names) in resolved {
+                            if target == file.path {
+                                continue;
+                            }
+                            let submodule = !star_import && names.iter().any(|name| name == "*");
+                            let reexport = in_init && !submodule;
+                            if reexport && let Some(own) = graph.exported.get_mut(&file.path) {
+                                own.retain(|name, _| !names.contains(name));
+                            }
+                            statements.push(Statement {
+                                target,
+                                names,
+                                reexport,
+                                line: stmt.line,
+                            });
+                        }
+                    }
+                    PythonResolve::Unresolved => {
+                        graph.unresolved += 1;
+                    }
+                    PythonResolve::External => {}
+                },
                 FileKind::Other => {}
             }
         }
