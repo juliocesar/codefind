@@ -721,6 +721,13 @@ fn cli_search_flags_symbol_definitions_and_help_exit_codes() {
     let empty = Command::new(bin).output().expect("no args");
     assert!(!empty.status.success());
 
+    let ver = Command::new(bin).arg("--version").output().expect("version");
+    assert!(ver.status.success());
+    assert_eq!(
+        String::from_utf8(ver.stdout).expect("utf8").trim(),
+        format!("codefind {}", env!("CARGO_PKG_VERSION"))
+    );
+
     let sym = Command::new(bin)
         .args(["startCheckout", "--root"])
         .arg(&root)

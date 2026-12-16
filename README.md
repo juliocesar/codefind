@@ -196,15 +196,21 @@ Use `rg` / `Grep` only for exact literal strings or regexes.
 - `codefind --tree <dir>`
 ```
 
-## Build and install
+## Install
 
-### Prerequisites
+### Homebrew (macOS and Linux)
+
+```bash
+brew install juliocesar/tap/codefind
+```
+
+### Build from source
+
+Prerequisites:
 
 - Rust toolchain via [rustup](https://rustup.rs) (pinned to `1.99.1` in `rust-toolchain.toml`, with `rustfmt` and `clippy`)
 - `git` on `PATH` (used to list tracked files via `git ls-files`)
-- A C compiler (standard Xcode Command Line Tools on macOS, `cc` on Linux) for compiling bundled SQLite and `tree-sitter` grammars
-
-### Install onto `PATH`
+- A C compiler (Xcode Command Line Tools on macOS, `cc` on Linux) for compiling bundled SQLite and `tree-sitter` grammars
 
 ```bash
 git clone https://github.com/juliocesar/codefind.git
@@ -212,7 +218,7 @@ cd codefind
 cargo install --path . --locked
 ```
 
-Or build the release binary and link it yourself:
+Or build the release binary and link it onto `PATH`:
 
 ```bash
 cargo build --release --locked

@@ -1,0 +1,131 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: codefind_darwin_arm64.tar.gz
+          - os: macos-15
+            target: x86_64-apple-darwin
+            archive: codefind_darwin_amd64.tar.gz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: codefind_linux_amd64.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: codefind_linux_arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package tarball
+        run: |
+          mkdir -p dist/stage
+          cp target/${{ matrix.target }}/release/codefind dist/stage/codefind
+          cp README.md LICENSE dist/stage/
+          tar -czf dist/${{ matrix.archive }} -C dist/stage codefind README.md LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/${{ matrix.archive }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: artifacts
+        run: sha256sum *.tar.gz > checksums.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            artifacts/*.tar.gz \
+            artifacts/checksums.txt \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
+      - name: Update Homebrew tap
+        if: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          DARWIN_ARM64=$(awk '/codefind_darwin_arm64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
+          DARWIN_AMD64=$(awk '/codefind_darwin_amd64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
+          LINUX_ARM64=$(awk '/codefind_linux_arm64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
+          LINUX_AMD64=$(awk '/codefind_linux_amd64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/juliocesar/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cat > tap/Formula/codefind.rb <<EOF
+          class Codefind < Formula
+            desc "Fast local code and docs search CLI in Rust, built on tree-sitter and bundled SQLite FTS5"
+            homepage "https://github.com/juliocesar/codefind"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/juliocesar/codefind/releases/download/v#{version}/codefind_darwin_arm64.tar.gz"
+                sha256 "${DARWIN_ARM64}"
+              end
+              on_intel do
+                url "https://github.com/juliocesar/codefind/releases/download/v#{version}/codefind_darwin_amd64.tar.gz"
+                sha256 "${DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/juliocesar/codefind/releases/download/v#{version}/codefind_linux_arm64.tar.gz"
+                sha256 "${LINUX_ARM64}"
+              end
+              on_intel do
+                url "https://github.com/juliocesar/codefind/releases/download/v#{version}/codefind_linux_amd64.tar.gz"
+                sha256 "${LINUX_AMD64}"
+              end
+            end
+
+            def install
+              bin.install "codefind"
+            end
+
+            test do
+              assert_match "codefind #{version}", shell_output("#{bin}/codefind --version")
+            end
+          end
+          EOF
+
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/codefind.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "codefind ${VERSION}"
+            git push origin HEAD:main
+          fi

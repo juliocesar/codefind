@@ -46,6 +46,7 @@ struct Args {
     tests: bool,
     full: bool,
     help: bool,
+    version: bool,
     positionals: Vec<String>,
 }
 
@@ -67,6 +68,7 @@ where
         tests: false,
         full: false,
         help: false,
+        version: false,
         positionals: Vec::new(),
     };
     let mut iter = iter.into_iter();
@@ -80,6 +82,7 @@ where
         match arg.as_str() {
             "--" => rest_positional = true,
             "-h" | "--help" => args.help = true,
+            "-V" | "--version" => args.version = true,
             "--headers-json" => args.headers_json = true,
             "--stdin-paths" => args.stdin_paths = true,
             "--code" => args.code = true,
@@ -573,6 +576,11 @@ fn run() -> Result<ExitCode, String> {
 
     if args.help {
         println!("{HELP}");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if args.version {
+        println!("codefind {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
 
