@@ -6,7 +6,7 @@
 //! (`Courier::Parcel`) because that is how other files refer to them, while methods export bare.
 
 use super::{ExportedSymbol, ImportStmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
 pub const CONST_PREFIX: &str = "const:";
@@ -92,7 +92,13 @@ fn method_name_of(node: Node<'_>, source: &[u8]) -> Option<ExportedSymbol> {
     })
 }
 
-fn is_pure_namespace(body: Node<'_>) -> bool {
+fn is_pure_namespace(node: Node<'_>) -> bool {
+    if node.child_by_field_name("superclass").is_some() {
+        return false;
+    }
+    let Some(body) = node.child_by_field_name("body") else {
+        return false;
+    };
     let mut cursor = body.walk();
     let mut definitions = 0;
     for child in body.named_children(&mut cursor) {
@@ -105,164 +111,235 @@ fn is_pure_namespace(body: Node<'_>) -> bool {
     definitions > 0
 }
 
-fn collect_namespace(node: Node<'_>, source: &[u8], nesting: &str, out: &mut Vec<ExportedSymbol>) {
-    let Some(name_node) = node.child_by_field_name("name") else {
-        return;
-    };
-    let name = compact_text(name_node, source);
-    if !is_constant_path(&name) {
-        return;
-    }
-    let qualified = qualify(nesting, &name);
-    let body = node.child_by_field_name("body");
-    if !body.is_some_and(is_pure_namespace) {
-        out.push(ExportedSymbol {
-            name: qualified.clone(),
-            line: line_of(name_node),
-        });
-    }
-    if let Some(body) = body {
-        collect_body(body, source, &qualified, out);
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Instance,
+    Singleton,
+    Constant,
 }
 
-fn collect_body(body: Node<'_>, source: &[u8], nesting: &str, out: &mut Vec<ExportedSymbol>) {
-    let start = out.len();
-    let mut own: Vec<bool> = Vec::new();
-    let mut hidden: HashSet<String> = HashSet::new();
-    let mut public = true;
-
-    let mut cursor = body.walk();
-    for child in body.named_children(&mut cursor) {
-        let before = out.len();
-        let mut is_own = true;
-        match child.kind() {
-            "class" | "module" => {
-                collect_namespace(child, source, nesting, out);
-                is_own = false;
-            }
-            "singleton_class" => {
-                if let Some(inner) = child.child_by_field_name("body") {
-                    collect_body(inner, source, nesting, out);
-                }
-                is_own = false;
-            }
-            "method" => {
-                if public && let Some(sym) = method_name_of(child, source) {
-                    out.push(sym);
-                }
-            }
-            "singleton_method" => {
-                if let Some(sym) = method_name_of(child, source) {
-                    out.push(sym);
-                }
-            }
-            "assignment" => {
-                if let Some(left) = child.child_by_field_name("left")
-                    && left.kind() == "constant"
-                {
-                    out.push(ExportedSymbol {
-                        name: qualify(nesting, text_of(left, source)),
-                        line: line_of(left),
-                    });
-                }
-            }
-            "identifier" => match text_of(child, source) {
-                "private" | "protected" => public = false,
-                "public" => public = true,
-                _ => {}
-            },
-            "call" => {
-                if let Some((method, args)) = bare_call_of(child, source) {
-                    collect_declaration(method, args, source, public, &mut hidden, out);
-                }
-            }
-            _ => {}
-        }
-        own.extend(std::iter::repeat_n(is_own, out.len() - before));
-    }
-
-    if hidden.is_empty() {
-        return;
-    }
-    let mut index = 0;
-    out.retain(|sym| {
-        if index < start {
-            index += 1;
-            return true;
-        }
-        let is_own = own[index - start];
-        index += 1;
-        let bare = sym.name.rsplit("::").next().unwrap_or(&sym.name);
-        !(is_own && hidden.contains(bare))
-    });
+enum Item {
+    Symbol {
+        symbol: ExportedSymbol,
+        kind: Kind,
+        visible: bool,
+    },
+    Namespace {
+        name: String,
+        symbols: Vec<ExportedSymbol>,
+        visible: bool,
+    },
 }
 
-fn collect_declaration(
-    method: &str,
-    args: Option<Node<'_>>,
-    source: &[u8],
+struct Body<'a> {
+    source: &'a [u8],
+    nesting: &'a str,
+    items: Vec<Item>,
     public: bool,
-    hidden: &mut HashSet<String>,
-    out: &mut Vec<ExportedSymbol>,
-) {
-    let Some(args) = args else {
-        return;
-    };
-    let mut cursor = args.walk();
-    let children: Vec<Node<'_>> = args.named_children(&mut cursor).collect();
+}
 
-    match method {
-        "private" | "protected" | "private_class_method" | "private_constant" => {
-            for arg in children {
-                if let Some(name) = symbol_name_of(arg, source) {
-                    hidden.insert(name);
+impl Body<'_> {
+    fn push(&mut self, symbol: Option<ExportedSymbol>, kind: Kind, visible: bool) {
+        if let Some(symbol) = symbol {
+            self.items.push(Item::Symbol { symbol, kind, visible });
+        }
+    }
+
+    fn set_visibility(&mut self, target: Kind, name: &str, shown: bool) {
+        for item in &mut self.items {
+            match item {
+                Item::Symbol { symbol, kind, visible } if *kind == target => {
+                    if symbol.name.rsplit("::").next() == Some(name) {
+                        *visible = shown;
+                    }
                 }
+                Item::Namespace {
+                    name: namespace,
+                    visible,
+                    ..
+                } if target == Kind::Constant && namespace == name => *visible = shown,
+                _ => {}
             }
         }
-        "attr_accessor" | "attr_reader" | "attr_writer" => {
-            if public {
-                for arg in children {
-                    if let Some(name) = symbol_name_of(arg, source) {
-                        out.push(ExportedSymbol {
+    }
+
+    fn collect(&mut self, body: Node<'_>) {
+        let mut cursor = body.walk();
+        for child in body.named_children(&mut cursor) {
+            match child.kind() {
+                "class" | "module" => {
+                    if let Some((name, symbols)) = collect_namespace(child, self.source, self.nesting) {
+                        self.items.push(Item::Namespace {
                             name,
-                            line: line_of(arg),
+                            symbols,
+                            visible: true,
                         });
+                    }
+                }
+                "singleton_class" => {
+                    if let Some(inner) = child.child_by_field_name("body") {
+                        for symbol in collect_body(inner, self.source, self.nesting) {
+                            self.push(Some(symbol), Kind::Singleton, true);
+                        }
+                    }
+                }
+                "method" => self.push(method_name_of(child, self.source), Kind::Instance, self.public),
+                "singleton_method" => self.push(method_name_of(child, self.source), Kind::Singleton, true),
+                "assignment" | "operator_assignment" => {
+                    if let Some(left) = child.child_by_field_name("left")
+                        && left.kind() == "constant"
+                    {
+                        let symbol = ExportedSymbol {
+                            name: qualify(self.nesting, text_of(left, self.source)),
+                            line: line_of(left),
+                        };
+                        self.push(Some(symbol), Kind::Constant, true);
+                    }
+                }
+                "identifier" => match text_of(child, self.source) {
+                    "private" | "protected" => self.public = false,
+                    "public" => self.public = true,
+                    _ => {}
+                },
+                "call" => {
+                    if let Some((method, args)) = bare_call_of(child, self.source) {
+                        self.declare(method, args, child.child_by_field_name("block"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn declare(&mut self, method: &str, args: Option<Node<'_>>, block: Option<Node<'_>>) {
+        let children: Vec<Node<'_>> = match args {
+            Some(args) => {
+                let mut cursor = args.walk();
+                args.named_children(&mut cursor).collect()
+            }
+            None => Vec::new(),
+        };
+
+        let visibility = match method {
+            "private" | "protected" => Some((Kind::Instance, false)),
+            "public" => Some((Kind::Instance, true)),
+            "private_class_method" => Some((Kind::Singleton, false)),
+            "public_class_method" => Some((Kind::Singleton, true)),
+            "private_constant" => Some((Kind::Constant, false)),
+            _ => None,
+        };
+
+        if let Some((kind, shown)) = visibility {
+            for arg in children {
+                match arg.kind() {
+                    "method" if kind == Kind::Instance => {
+                        self.push(method_name_of(arg, self.source), Kind::Instance, shown);
+                    }
+                    "singleton_method" => {
+                        let visible = kind != Kind::Singleton || shown;
+                        self.push(method_name_of(arg, self.source), Kind::Singleton, visible);
+                    }
+                    _ => {
+                        if let Some(name) = symbol_name_of(arg, self.source) {
+                            self.set_visibility(kind, &name, shown);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        match method {
+            "attr_accessor" | "attr_reader" | "attr_writer" => {
+                for arg in children {
+                    let symbol = symbol_name_of(arg, self.source).map(|name| ExportedSymbol {
+                        name,
+                        line: line_of(arg),
+                    });
+                    self.push(symbol, Kind::Instance, self.public);
+                }
+            }
+            "scope" => {
+                if let Some(first) = children.first() {
+                    let symbol = symbol_name_of(*first, self.source).map(|name| ExportedSymbol {
+                        name,
+                        line: line_of(*first),
+                    });
+                    self.push(symbol, Kind::Singleton, true);
+                }
+            }
+            "class_methods" | "included" | "prepended" => {
+                let kind = if method == "class_methods" {
+                    Kind::Singleton
+                } else {
+                    Kind::Instance
+                };
+                if let Some(inner) = block.and_then(|block| block.child_by_field_name("body")) {
+                    for symbol in collect_body(inner, self.source, self.nesting) {
+                        self.push(Some(symbol), kind, true);
+                    }
+                }
+            }
+            _ => {
+                for arg in children {
+                    match arg.kind() {
+                        "method" => self.push(method_name_of(arg, self.source), Kind::Instance, self.public),
+                        "singleton_method" => self.push(method_name_of(arg, self.source), Kind::Singleton, true),
+                        _ => {}
                     }
                 }
             }
         }
-        "scope" => {
-            if public
-                && let Some(first) = children.first()
-                && let Some(name) = symbol_name_of(*first, source)
-            {
-                out.push(ExportedSymbol {
-                    name,
-                    line: line_of(*first),
-                });
-            }
-        }
-        _ => {
-            let exposed = public || method == "public";
-            for arg in children {
-                let sym = match arg.kind() {
-                    "method" if exposed => method_name_of(arg, source),
-                    "singleton_method" => method_name_of(arg, source),
-                    _ => None,
-                };
-                if let Some(sym) = sym {
-                    out.push(sym);
-                }
-            }
-        }
     }
 }
 
-pub fn extract_exports(tree: &Tree, source: &[u8]) -> Vec<ExportedSymbol> {
+fn collect_namespace(node: Node<'_>, source: &[u8], nesting: &str) -> Option<(String, Vec<ExportedSymbol>)> {
+    let name_node = node.child_by_field_name("name")?;
+    let name = compact_text(name_node, source);
+    if !is_constant_path(&name) {
+        return None;
+    }
+    let qualified = qualify(nesting, &name);
+    let mut symbols = Vec::new();
+    if !is_pure_namespace(node) {
+        symbols.push(ExportedSymbol {
+            name: qualified.clone(),
+            line: line_of(name_node),
+        });
+    }
+    if let Some(body) = node.child_by_field_name("body") {
+        symbols.extend(collect_body(body, source, &qualified));
+    }
+    let bare = qualified.rsplit("::").next().unwrap_or(&qualified).to_owned();
+    Some((bare, symbols))
+}
+
+fn collect_body(body: Node<'_>, source: &[u8], nesting: &str) -> Vec<ExportedSymbol> {
+    let mut scope = Body {
+        source,
+        nesting,
+        items: Vec::new(),
+        public: true,
+    };
+    scope.collect(body);
+
     let mut out = Vec::new();
-    collect_body(tree.root_node(), source, "", &mut out);
+    for item in scope.items {
+        match item {
+            Item::Symbol {
+                symbol, visible: true, ..
+            } => out.push(symbol),
+            Item::Namespace {
+                symbols, visible: true, ..
+            } => out.extend(symbols),
+            _ => {}
+        }
+    }
     out
+}
+
+pub fn extract_exports(tree: &Tree, source: &[u8]) -> Vec<ExportedSymbol> {
+    collect_body(tree.root_node(), source, "")
 }
 
 struct Imports<'a> {
@@ -374,8 +451,8 @@ impl Imports<'_> {
             "scope_resolution" => {
                 if is_constant_path(&compact_text(node, self.source)) {
                     self.record_constant(node, nesting);
-                } else {
-                    self.walk_children(node, nesting, None);
+                } else if let Some(scope) = node.child_by_field_name("scope") {
+                    self.walk(scope, nesting);
                 }
             }
             "constant" => self.record_constant(node, nesting),

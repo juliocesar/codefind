@@ -162,6 +162,8 @@ fn detects_test_paths_and_test_queries() {
     assert!(is_test_path("app/models/user_test.rb"));
     assert!(!is_test_path("spec/openapi.yaml"));
     assert!(!is_test_path("app/models/spec.rb"));
+    assert!(!is_test_path("spec/fixtures/payload.yml"));
+    assert!(!is_test_path("src/inspector.rb"));
 
     assert!(is_symbol_name("createSession"));
     assert!(is_symbol_name("Courier::Parcel"));

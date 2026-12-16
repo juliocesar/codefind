@@ -548,3 +548,41 @@ fn resolves_ruby_constant_references_and_requires_to_defining_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ruby_reopened_constants_prefer_the_conventional_path_and_drop_wide_ambiguity() {
+    let dir = make_temp_dir("ruby-ambiguity");
+    let paths = write_tree(
+        &dir,
+        &[
+            ("a/one.rb", "class Twin; end\n"),
+            ("b/two.rb", "class Twin; end\n"),
+            ("x/first.rb", "class Triple; end\n"),
+            ("x/second.rb", "class Triple; end\n"),
+            ("x/third.rb", "class Triple; end\n"),
+            ("lib/http_client.rb", "class HTTPClient; end\n"),
+            ("m/patch_one.rb", "class HTTPClient; end\n"),
+            ("m/patch_two.rb", "class HTTPClient; end\n"),
+            ("lib/s3_client.rb", "module Storage\n  class S3Client; end\nend\n"),
+            (
+                "app/caller.rb",
+                "class Caller\n  def run\n    Twin.new\n    Triple.new\n    HTTPClient.new\n    Storage::S3Client.new\n    Storage::Missing\n    Caller\n  end\nend\n",
+            ),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+    assert_eq!(
+        imports_of(&graph, "app/caller.rb"),
+        vec![
+            edge("a/one.rb", &["Twin"]),
+            edge("b/two.rb", &["Twin"]),
+            edge("lib/http_client.rb", &["HTTPClient"]),
+            edge("lib/s3_client.rb", &["Storage::S3Client"]),
+        ]
+    );
+    assert!(importers_of(&graph, "x/first.rb").is_empty());
+    assert!(importers_of(&graph, "m/patch_one.rb").is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}

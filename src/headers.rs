@@ -122,12 +122,14 @@ fn python_docstring_open(trimmed: &str) -> Option<(&'static str, &str)> {
 }
 
 fn is_ruby_source(path: &str) -> bool {
-    path.ends_with(".rb")
-        || path.ends_with(".rake")
-        || path.ends_with(".gemspec")
-        || path.ends_with(".ru")
-        || path.ends_with("Gemfile")
-        || path.ends_with("Rakefile")
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    name == "Gemfile"
+        || name == "Rakefile"
+        || lower.ends_with(".rb")
+        || lower.ends_with(".rake")
+        || lower.ends_with(".gemspec")
+        || lower.ends_with(".ru")
 }
 
 fn is_ruby_directive(comment: &str) -> bool {
@@ -143,12 +145,30 @@ fn is_ruby_directive(comment: &str) -> bool {
         || lower.starts_with("shareable_constant_value:")
 }
 
+fn is_license_notice(header: &str) -> bool {
+    let lower = header.to_ascii_lowercase();
+    lower.contains("copyright") || lower.contains("license") || lower.contains("all rights reserved")
+}
+
 fn ruby_header_of(lines: &[&str]) -> String {
     let mut block: Vec<&str> = Vec::new();
     let mut generated = false;
+    let mut in_block_comment = false;
 
     for line in lines {
         let trimmed = trim_js(line);
+        if in_block_comment {
+            if line.starts_with("=end") {
+                in_block_comment = false;
+            } else {
+                block.push(trimmed);
+            }
+            continue;
+        }
+        if line.starts_with("=begin") {
+            in_block_comment = true;
+            continue;
+        }
         if let Some(comment) = trimmed.strip_prefix('#') {
             let comment = strip_one_js_whitespace(comment);
             if generated || is_ruby_directive(comment) {
@@ -165,10 +185,10 @@ fn ruby_header_of(lines: &[&str]) -> String {
 
         generated = false;
         let header = squeezed(&block.join(" "));
-        if !header.is_empty() {
+        block.clear();
+        if !header.is_empty() && !is_license_notice(&header) {
             return header;
         }
-        block.clear();
 
         let is_preamble = trimmed.is_empty()
             || trimmed.starts_with("require ")
@@ -179,7 +199,12 @@ fn ruby_header_of(lines: &[&str]) -> String {
         }
     }
 
-    squeezed(&block.join(" "))
+    let header = squeezed(&block.join(" "));
+    if is_license_notice(&header) {
+        String::new()
+    } else {
+        header
+    }
 }
 
 pub fn read_opening(path: &Path) -> io::Result<String> {

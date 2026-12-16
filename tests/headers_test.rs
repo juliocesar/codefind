@@ -334,3 +334,30 @@ fn ignores_ruby_directives_generated_annotations_and_inner_comments() {
         "Syncs calendars."
     );
 }
+
+#[test]
+fn ruby_headers_skip_license_notices_and_match_ruby_filenames_exactly() {
+    assert_eq!(
+        header_of(
+            "a.rb",
+            "# Copyright 2020 Acme\n# All rights reserved\n\n# frozen_string_literal: true\n# Sorts parcels.\nclass A; end\n"
+        ),
+        "Sorts parcels."
+    );
+    assert_eq!(header_of("b.rb", "# Copyright 2020 Acme\n\nclass B; end\n"), "");
+    assert_eq!(
+        header_of("c.rb", "=begin\nOld banner.\n=end\n# Real header.\nclass C; end\n"),
+        "Old banner. Real header."
+    );
+    assert_eq!(header_of("Gemfile", "# Lists gems.\nsource \"x\"\n"), "Lists gems.");
+    assert_eq!(
+        header_of("tools/Gemfile", "# Lists gems.\nsource \"x\"\n"),
+        "Lists gems."
+    );
+    assert_eq!(header_of("MyGemfile", "# Hello gem\nsource \"x\"\n"), "");
+    assert_eq!(header_of("Gemfile.lock", "# Hello gem\nGEM\n"), "");
+    assert_eq!(
+        header_of("APP.RB", "# Boots the app.\nclass A; end\n"),
+        "Boots the app."
+    );
+}

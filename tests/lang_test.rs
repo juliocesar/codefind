@@ -21,31 +21,12 @@ fn imp(specifier: &str, names: &[&str], reexport: bool, line: usize) -> ImportSt
 #[test]
 fn registry_maps_expected_extensions_case_insensitively() {
     for path in [
-        "a.ts",
-        "a.mts",
-        "a.cts",
-        "a.tsx",
-        "a.js",
-        "a.mjs",
-        "a.cjs",
-        "a.jsx",
-        "a.rs",
-        "a.py",
-        "a.pyi",
-        "a.go",
-        "a.swift",
-        "a.TSX",
-        "a.RS",
-        "a.PY",
-        "a.GO",
-        "a.SWIFT",
-        "a.rb",
-        "a.rake",
-        "a.gemspec",
-        "a.ru",
-        "a.jbuilder",
-        "a.RB",
+        "a.ts", "a.mts", "a.cts", "a.tsx", "a.js", "a.mjs", "a.cjs", "a.jsx", "a.rs", "a.py", "a.pyi", "a.go",
+        "a.swift", "a.TSX", "a.RS", "a.PY", "a.GO", "a.SWIFT",
     ] {
+        assert!(spec_for_path(path).is_some(), "expected spec for {path}");
+    }
+    for path in ["a.rb", "a.rake", "a.gemspec", "a.ru", "a.jbuilder", "a.RB"] {
         assert!(spec_for_path(path).is_some(), "expected spec for {path}");
     }
     for path in ["a.txt", "a.md", "a.json", "noext"] {
@@ -930,4 +911,95 @@ end
             imp("const:Courier::Parcel|Carrier::Error", &[], false, 16),
         ]
     );
+}
+
+#[test]
+fn ruby_visibility_changes_apply_to_the_matching_kind_of_symbol() {
+    let source = r#"
+class Dock
+  def self.moor; end
+  def moor; end
+  private :moor
+  def self.hidden_cm; end
+  def hidden_cm; end
+  private_class_method :hidden_cm
+  private
+  def later; end
+  public :later
+  class Winch; def pull; end; end
+  private_constant :Winch
+  LIMIT ||= 3
+  class << self
+    def berth; end
+  end
+  private_class_method :berth
+end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/dock.rb", source),
+        vec![
+            sym("Dock", 2),
+            sym("moor", 3),
+            sym("hidden_cm", 7),
+            sym("later", 10),
+            sym("Dock::LIMIT", 14),
+        ]
+    );
+}
+
+#[test]
+fn ruby_exports_concern_blocks_and_subclassed_namespaces() {
+    let source = r#"
+module Trackable
+  extend ActiveSupport::Concern
+  included do
+    scope :tracked, -> { all }
+    def touch_track; end
+  end
+  class_methods do
+    def track_all; end
+  end
+  def track!; end
+end
+class Fleet < Base
+  class Ship; end
+end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/concerns/trackable.rb", source),
+        vec![
+            sym("Trackable", 2),
+            sym("tracked", 5),
+            sym("touch_track", 6),
+            sym("track_all", 9),
+            sym("track!", 11),
+            sym("Fleet", 13),
+            sym("Fleet::Ship", 14),
+        ]
+    );
+}
+
+#[test]
+fn ruby_imports_skip_constants_scoped_to_a_runtime_value() {
+    let source =
+        "class A\n  def run(payload)\n    payload::Helper\n    self.class::LIMIT\n    Real::Thing\n  end\nend\n";
+    assert_eq!(
+        extract_imports("app/a.rb", source),
+        vec![imp("const:A|Real::Thing", &[], false, 5)]
+    );
+}
+
+#[test]
+fn ruby_extractors_survive_malformed_and_empty_input() {
+    for source in [
+        "",
+        "class <<",
+        "class A::\n  def oops(\n @@@ <<<<\nend end end",
+        "def \u{0}\u{fffd}",
+    ] {
+        let _ = extract_exports("broken.rb", source);
+        let _ = extract_imports("broken.rb", source);
+    }
 }
