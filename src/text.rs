@@ -13,7 +13,9 @@ pub const IGNORED: &[&str] = &[
     "what", "when", "where", "which", "who", "why", "with",
 ];
 
-pub const PATH_NOISE: &[&str] = &["cjs", "js", "json", "md", "mjs", "mts", "rs", "sql", "src", "ts", "tsx"];
+pub const PATH_NOISE: &[&str] = &[
+    "cjs", "erb", "js", "json", "md", "mjs", "mts", "rb", "rs", "sql", "src", "ts", "tsx",
+];
 
 pub const CODE_NOISE: &[&str] = &[
     "async",
@@ -70,6 +72,8 @@ pub const CODE_NOISE: &[&str] = &[
     "while",
 ];
 
+pub const RUBY_NOISE: &[&str] = &["def", "elsif", "ensure", "nil", "require", "rescue", "unless", "yield"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedQuery {
     pub stems: Vec<String>,
@@ -93,6 +97,10 @@ pub fn is_path_noise(word: &str) -> bool {
 
 pub fn is_code_noise(word: &str) -> bool {
     CODE_NOISE.binary_search(&word).is_ok()
+}
+
+pub fn is_ruby_noise(word: &str) -> bool {
+    is_code_noise(word) || RUBY_NOISE.binary_search(&word).is_ok()
 }
 
 fn is_combining_mark(ch: char) -> bool {
@@ -259,6 +267,11 @@ pub fn symbol_tokens_of<S: AsRef<str>>(symbols: &[S]) -> Vec<String> {
     out
 }
 
+pub fn is_symbol_name(text: &str) -> bool {
+    let core = text.strip_suffix(['?', '!']).unwrap_or(text);
+    !core.is_empty() && core.split("::").all(is_identifier)
+}
+
 pub fn is_identifier(text: &str) -> bool {
     let mut bytes = text.bytes();
     let Some(first) = bytes.next() else {
@@ -295,11 +308,19 @@ pub fn fts_clean(token: &str) -> String {
 }
 
 pub fn body_tokens_of(text: &str) -> BodyTokens {
+    body_tokens(text, is_code_noise)
+}
+
+pub fn ruby_body_tokens_of(text: &str) -> BodyTokens {
+    body_tokens(text, is_ruby_noise)
+}
+
+fn body_tokens(text: &str, is_noise: fn(&str) -> bool) -> BodyTokens {
     let mut exact_seen = HashSet::new();
     let mut exact = Vec::new();
     for token in identifier_tokens_of(text) {
         let clean = fts_clean(&token);
-        if clean.len() >= 3 && !is_all_digits(&clean) && !is_code_noise(&clean) && exact_seen.insert(clean.clone()) {
+        if clean.len() >= 3 && !is_all_digits(&clean) && !is_noise(&clean) && exact_seen.insert(clean.clone()) {
             exact.push(clean);
         }
     }
@@ -307,11 +328,11 @@ pub fn body_tokens_of(text: &str) -> BodyTokens {
     let mut stem_seen = HashSet::new();
     let mut stems = Vec::new();
     for word in words_of(text) {
-        if word.len() <= 1 || is_all_digits(&word) || is_code_noise(&word) {
+        if word.len() <= 1 || is_all_digits(&word) || is_noise(&word) {
             continue;
         }
         let stem = fts_clean(&stem_of(&word));
-        if stem.len() > 1 && !is_code_noise(&stem) && stem_seen.insert(stem.clone()) {
+        if stem.len() > 1 && !is_noise(&stem) && stem_seen.insert(stem.clone()) {
             stems.push(stem);
         }
     }
@@ -396,6 +417,9 @@ pub fn is_test_path(path: &str) -> bool {
         || path.contains("/tests/")
         || path.ends_with(".test.ts")
         || path.ends_with(".test.tsx")
+        || path.ends_with("_spec.rb")
+        || path.ends_with("_test.rb")
+        || ((path.starts_with("spec/") || path.contains("/spec/")) && path.ends_with(".rb"))
 }
 
 pub fn wants_test_results<S: AsRef<str>>(stems: &[S], within: &str) -> bool {

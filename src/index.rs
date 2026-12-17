@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 pub const MAX_BODY_BYTES: u64 = 262_144;
 pub const MAX_SUMMARY_EXPORTS: usize = 6;
 
@@ -170,7 +170,27 @@ fn is_body_source(path: &str) -> bool {
             | "pyi"
             | "go"
             | "swift"
+            | "rb"
+            | "rake"
+            | "gemspec"
+            | "ru"
+            | "jbuilder"
+            | "erb"
     )
+}
+
+fn is_ruby_body(path: &str) -> bool {
+    matches!(
+        Path::new(path).extension().and_then(|e| e.to_str()),
+        Some("rb" | "rake" | "gemspec" | "ru" | "jbuilder" | "erb")
+    )
+}
+
+fn unscoped<'a>(symbol: &'a str, symbols: &[&str]) -> &'a str {
+    match symbol.rsplit_once("::") {
+        Some((scope, member)) if symbols.contains(&scope) => member,
+        _ => symbol,
+    }
 }
 
 fn summary_of(symbols: &[&str]) -> String {
@@ -180,7 +200,7 @@ fn summary_of(symbols: &[&str]) -> String {
     let shown = symbols
         .iter()
         .take(MAX_SUMMARY_EXPORTS)
-        .copied()
+        .map(|symbol| unscoped(symbol, symbols))
         .collect::<Vec<_>>()
         .join(", ");
     if symbols.len() > MAX_SUMMARY_EXPORTS {
@@ -309,7 +329,11 @@ fn prepare_code_file(root: &Path, stat: &FileStat<'_>) -> PreparedFile {
                     Vec::new()
                 };
                 let body = if read_body {
-                    Some(text::body_tokens_of(&full_text))
+                    Some(if is_ruby_body(stat.path) {
+                        text::ruby_body_tokens_of(&full_text)
+                    } else {
+                        text::body_tokens_of(&full_text)
+                    })
                 } else {
                     None
                 };
@@ -340,6 +364,7 @@ fn prepare_code_file(root: &Path, stat: &FileStat<'_>) -> PreparedFile {
         };
         let exact_symbols = symbol_names
             .iter()
+            .flat_map(|name| name.split("::"))
             .map(|name| text::fts_clean(&name.to_lowercase()))
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
@@ -795,9 +820,11 @@ impl CodeIndex {
     }
 
     pub fn indexed_definitions_of(&self, symbol: &str) -> Result<Vec<SymbolDefinition>, IndexError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT path, line FROM symbols WHERE name = ?1 ORDER BY path, line")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT path, line FROM symbols
+                 WHERE name = ?1 OR substr(name, -length(?1) - 2) = '::' || ?1
+                 ORDER BY path, line",
+        )?;
         let rows = stmt.query_map([symbol], |row| {
             let path: String = row.get(0)?;
             let line: i64 = row.get(1)?;

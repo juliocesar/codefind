@@ -29,7 +29,7 @@ Every noisy match burns context tokens, adds tool round trips, and dilutes the m
 - **Domain queries return ranked files**, not raw line dumps. Each hit shows the file path, a one-line summary (its opening header comment, or its exported symbols if it has no header), and at most two high-signal code lines (skipping comments and import boilerplate).
 - **Exact symbol queries jump straight to the definition.** Searching `createSession` prints `createSession is defined at src/auth/session.ts:42` at the top and ranks the defining file first.
 - **Test files are down-weighted automatically** unless your query asks for tests (words like `test`, `spec`, `fixture`, `mock`).
-- **Import neighbourhoods (`--near`) replace manual import chasing.** One call lists everything a file imports and everything that imports it, following barrel files (`export { ... } from`, `export * from`), workspace `package.json` exports, `tsconfig.json` path aliases like `@/*`, ESM `.js` to `.ts` rewrites, and Rust `mod` / `crate::` / `super::` paths.
+- **Import neighbourhoods (`--near`) replace manual import chasing.** One call lists everything a file imports and everything that imports it, following barrel files (`export { ... } from`, `export * from`), workspace `package.json` exports, `tsconfig.json` path aliases like `@/*`, ESM `.js` to `.ts` rewrites, Rust `mod` / `crate::` / `super::` paths, and Ruby constant references (which is how Rails code depends on other files under Zeitwerk autoloading, where there are no import statements to follow).
 - **Folder outlines (`--tree`) orient an agent in one command** instead of opening every file in a directory.
 - **Markdown docs are indexed alongside code** by headings and bold-led paragraphs, so architectural rules and design notes surface naturally alongside the code that implements them.
 
@@ -108,8 +108,10 @@ Every technical choice in `codefind` trades complexity for speed, determinism, a
   - **JavaScript and JSX** (`.js`, `.mjs`, `.cjs`, `.jsx`, including CommonJS)
   - **Rust** (`.rs`, including `pub`, `pub(crate)`, inherent `impl` methods, `#[macro_export]`, `mod`, `use crate::`/`super::`/`self::`)
   - **Python** (`.py`, `.pyi`, including decorators, `__all__`, and leading triple-quoted module docstrings)
+  - **Ruby** (`.rb`, `.rake`, `.gemspec`, `.ru`, `.jbuilder`; classes, modules, and constants under their qualified names such as `Courier::Parcel`, public methods, `attr_*` readers, `scope`s, and concern `included` / `class_methods` blocks, honouring `private`, `protected`, `private_class_method`, and `private_constant`; `.erb` templates are indexed by body)
   - **Go** (`.go`, capitalized declarations and grouped specs)
   - **Swift** (`.swift`, `public`/`open` declarations and extensions)
+- **Ruby edges come from constant references, not imports.** A Rails app autoloads, so `--near` treats every reference to a constant another file defines as an edge, resolved through the lexical nesting the way Ruby does (`Parcel` inside `module Courier` finds `Courier::Parcel` first). When several files reopen the same module, the one at the conventional path (`courier/parcel.rb`) wins. A class method called directly on a constant (`Parcel.delayed`) is credited by name, so `--near delayed` lists its callers. Calls on instances (`parcel.charge!`) are not traced, because that needs type information: `--near charge!` only locates the definition.
 - **File headers are a progressive enhancement.** `codefind` works out of the box on repositories with zero file headers by indexing paths, `tree-sitter` exports, and bodies, falling back to `exports: foo, bar, baz` for summaries. If a repo adopts short opening header comments whose first sentence explains what the file is for, ranking and `--tree` summaries get sharper automatically.
 
 ## Usage
@@ -160,6 +162,23 @@ src/auth/session.ts
         Handles password and magic-link sign-in endpoints.
     src/routes/oauth.ts  [createSession]
         Exchanges OAuth callback codes for local sessions.
+```
+
+Trace a Ruby class by bare or qualified name (callers come from constant references):
+
+```bash
+$ codefind --near Parcel
+Parcel is defined at app/models/courier/parcel.rb:4
+app/models/courier/parcel.rb
+    Tracks one package from pickup to delivery.
+  imports (1):
+    app/models/application_record.rb  [ApplicationRecord]
+        Base class for every model.
+  uses Parcel (2, and 1 tests):
+    app/models/courier/reroute.rb  [Courier::Parcel, delayed]
+        Sends a parcel back out on a different route.
+    app/services/route_planner.rb  [Courier::Parcel, build]
+        Assigns waiting parcels to drivers.
 ```
 
 Outline a directory without opening its files:
@@ -237,7 +256,7 @@ cargo build --release --locked
 ln -sf "$(pwd)/target/release/codefind" ~/.local/bin/codefind
 ```
 
-The first release build compiles bundled SQLite and the six `tree-sitter` grammars (~15 to 30 seconds on Apple Silicon). Incremental rebuilds after editing `src/` take a few seconds.
+The first release build compiles bundled SQLite and the seven `tree-sitter` grammars (~15 to 30 seconds on Apple Silicon). Incremental rebuilds after editing `src/` take a few seconds.
 
 ### Optional repo-local cache
 

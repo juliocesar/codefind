@@ -6,6 +6,7 @@ use tree_sitter::{Language, Parser, Tree};
 
 mod go;
 mod python;
+pub mod ruby;
 mod rust;
 mod swift;
 mod ts;
@@ -54,6 +55,10 @@ fn python_language() -> Language {
     tree_sitter_python::LANGUAGE.into()
 }
 
+fn ruby_language() -> Language {
+    tree_sitter_ruby::LANGUAGE.into()
+}
+
 fn go_language() -> Language {
     tree_sitter_go::LANGUAGE.into()
 }
@@ -92,6 +97,12 @@ const SPECS: &[LanguageSpec] = &[
         language: python_language,
         extract_exports: python::extract_exports,
         extract_imports: python::extract_imports,
+    },
+    LanguageSpec {
+        extensions: &["rb", "rake", "gemspec", "ru", "jbuilder"],
+        language: ruby_language,
+        extract_exports: ruby::extract_exports,
+        extract_imports: ruby::extract_imports,
     },
     LanguageSpec {
         extensions: &["go"],

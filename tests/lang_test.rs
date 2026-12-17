@@ -1,4 +1,4 @@
-//! Product-agnostic tests for tree-sitter symbol and import extraction across TS, JS, Rust, Python, Go, and Swift.
+//! Product-agnostic tests for tree-sitter symbol and import extraction across TS, JS, Rust, Python, Ruby, Go, and Swift.
 
 use codefind::lang::{ExportedSymbol, ImportStmt, extract_exports, extract_imports, spec_for_path};
 
@@ -24,6 +24,9 @@ fn registry_maps_expected_extensions_case_insensitively() {
         "a.ts", "a.mts", "a.cts", "a.tsx", "a.js", "a.mjs", "a.cjs", "a.jsx", "a.rs", "a.py", "a.pyi", "a.go",
         "a.swift", "a.TSX", "a.RS", "a.PY", "a.GO", "a.SWIFT",
     ] {
+        assert!(spec_for_path(path).is_some(), "expected spec for {path}");
+    }
+    for path in ["a.rb", "a.rake", "a.gemspec", "a.ru", "a.jbuilder", "a.RB"] {
         assert!(spec_for_path(path).is_some(), "expected spec for {path}");
     }
     for path in ["a.txt", "a.md", "a.json", "noext"] {
@@ -782,4 +785,221 @@ import func Darwin.C.sqrt
             imp("Core", &["*"], true, 7),
         ]
     );
+}
+
+#[test]
+fn ruby_exports_qualified_constants_and_public_methods_only() {
+    let source = r#"
+# frozen_string_literal: true
+require "json"
+require_relative "ledger/entry"
+
+module Courier
+  class Parcel < ApplicationRecord
+    STATUSES = %w[draft paid].freeze
+    Line = Struct.new(:amount)
+    attr_reader :total, :currency
+    scope :delayed, -> { where(paid: false) }
+
+    def self.build(attrs); end
+
+    class << self
+      def import(rows); end
+
+      private
+
+      def parse(row); end
+    end
+
+    def initialize(total); end
+    def charge!(card); end
+    def paid?; end
+    def legacy_total; end
+    private :legacy_total
+    memoize def tax; end
+    private def rounding; end
+
+    private
+
+    def audit; end
+    attr_writer :secret
+  end
+
+  class Parcel::Reroute; end
+end
+
+def top_level_helper; end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/courier/parcel.rb", source),
+        vec![
+            sym("Courier::Parcel", 7),
+            sym("Courier::Parcel::STATUSES", 8),
+            sym("Courier::Parcel::Line", 9),
+            sym("total", 10),
+            sym("currency", 10),
+            sym("delayed", 11),
+            sym("build", 13),
+            sym("import", 16),
+            sym("charge!", 24),
+            sym("paid?", 25),
+            sym("tax", 28),
+            sym("Courier::Parcel::Reroute", 37),
+            sym("top_level_helper", 40),
+        ]
+    );
+}
+
+#[test]
+fn ruby_exports_keep_modules_that_hold_more_than_nested_definitions() {
+    let namespace_only = "module Outer\n  module Inner\n    class Leaf; end\n  end\nend\n";
+    assert_eq!(
+        extract_exports("lib/outer/inner/leaf.rb", namespace_only),
+        vec![sym("Outer::Inner::Leaf", 3)]
+    );
+
+    let real_module = "module Outer\n  LIMIT = 3\n  def self.configure; end\n  private_constant :LIMIT\nend\n";
+    assert_eq!(
+        extract_exports("lib/outer.rb", real_module),
+        vec![sym("Outer", 1), sym("configure", 3)]
+    );
+
+    let rake = "def seed_helper; end\n\nnamespace :db do\n  task seed: :environment do\n  end\nend\n";
+    assert_eq!(
+        extract_exports("lib/tasks/seed.rake", rake),
+        vec![sym("seed_helper", 1)]
+    );
+}
+
+#[test]
+fn ruby_imports_requires_and_constant_references_with_lexical_nesting() {
+    let source = r#"
+require "json"
+require_relative "ledger/entry"
+require_relative "../shared"
+
+module Courier
+  class Parcel < Base
+    include Auditable
+    LIMIT = Ledger::MAX
+
+    def charge!
+      Carrier.charge(total)
+      Carrier.reroute(total)
+      ::Audit::Log.record(self)
+      Ledger::Entry.new
+    rescue Carrier::Error
+      nil
+    end
+  end
+end
+"#;
+
+    assert_eq!(
+        extract_imports("app/models/courier/parcel.rb", source),
+        vec![
+            imp("json", &["*"], false, 2),
+            imp("./ledger/entry", &["*"], false, 3),
+            imp("../shared", &["*"], false, 4),
+            imp("const:Courier|Base", &[], false, 7),
+            imp("const:Courier::Parcel|Auditable", &[], false, 8),
+            imp("const:Courier::Parcel|Ledger::MAX", &[], false, 9),
+            imp("const:Courier::Parcel|Carrier", &["charge", "reroute"], false, 12),
+            imp("const:Courier::Parcel|::Audit::Log", &["record"], false, 14),
+            imp("const:Courier::Parcel|Ledger::Entry", &["new"], false, 15),
+            imp("const:Courier::Parcel|Carrier::Error", &[], false, 16),
+        ]
+    );
+}
+
+#[test]
+fn ruby_visibility_changes_apply_to_the_matching_kind_of_symbol() {
+    let source = r#"
+class Dock
+  def self.moor; end
+  def moor; end
+  private :moor
+  def self.hidden_cm; end
+  def hidden_cm; end
+  private_class_method :hidden_cm
+  private
+  def later; end
+  public :later
+  class Winch; def pull; end; end
+  private_constant :Winch
+  LIMIT ||= 3
+  class << self
+    def berth; end
+  end
+  private_class_method :berth
+end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/dock.rb", source),
+        vec![
+            sym("Dock", 2),
+            sym("moor", 3),
+            sym("hidden_cm", 7),
+            sym("later", 10),
+            sym("Dock::LIMIT", 14),
+        ]
+    );
+}
+
+#[test]
+fn ruby_exports_concern_blocks_and_subclassed_namespaces() {
+    let source = r#"
+module Trackable
+  extend ActiveSupport::Concern
+  included do
+    scope :tracked, -> { all }
+    def touch_track; end
+  end
+  class_methods do
+    def track_all; end
+  end
+  def track!; end
+end
+class Fleet < Base
+  class Ship; end
+end
+"#;
+
+    assert_eq!(
+        extract_exports("app/models/concerns/trackable.rb", source),
+        vec![
+            sym("Trackable", 2),
+            sym("tracked", 5),
+            sym("touch_track", 6),
+            sym("track_all", 9),
+            sym("track!", 11),
+            sym("Fleet", 13),
+            sym("Fleet::Ship", 14),
+        ]
+    );
+}
+
+#[test]
+fn ruby_imports_skip_constants_scoped_to_a_runtime_value() {
+    let source =
+        "class A\n  def run(payload)\n    payload::Helper\n    self.class::LIMIT\n    Real::Thing\n  end\nend\n";
+    assert_eq!(
+        extract_imports("app/a.rb", source),
+        vec![imp("const:A|Real::Thing", &[], false, 5)]
+    );
+}
+
+#[test]
+fn ruby_extractors_survive_malformed_and_empty_input() {
+    for source in [
+        "",
+        "class <<",
+        "class A::\n  def oops(\n @@@ <<<<\nend end end",
+        "def \u{0}\u{fffd}",
+    ] {
+        let _ = extract_exports("broken.rb", source);
+        let _ = extract_imports("broken.rb", source);
+    }
 }

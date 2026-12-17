@@ -41,7 +41,10 @@ fn contains_from_ws(text: &str) -> bool {
 }
 
 fn is_plumbing(trimmed: &str) -> bool {
-    if starts_with_keyword_ws(trimmed, "import").is_some() {
+    if starts_with_keyword_ws(trimmed, "import").is_some()
+        || starts_with_keyword_ws(trimmed, "require").is_some()
+        || starts_with_keyword_ws(trimmed, "require_relative").is_some()
+    {
         return true;
     }
     if let Some(after_export) = starts_with_keyword_ws(trimmed, "export") {

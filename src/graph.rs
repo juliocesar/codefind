@@ -1,4 +1,4 @@
-//! Import graph resolution across workspace packages, tsconfig path aliases, relative paths, and Rust modules.
+//! Import graph resolution across workspace packages, tsconfig path aliases, relative paths, Rust modules, and Ruby constants.
 //!
 //! Follows named and wildcard re-exports up to a bounded depth with cycle protection so every edge
 //! lands on the file that defines each imported symbol.
@@ -87,6 +87,7 @@ struct TsConfig {
 enum FileKind {
     TsJs,
     Rust,
+    Ruby,
     Other,
 }
 
@@ -99,6 +100,11 @@ fn file_kind(path: &str) -> FileKind {
         FileKind::TsJs
     } else if ext.eq_ignore_ascii_case("rs") {
         FileKind::Rust
+    } else if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rb" | "rake" | "gemspec" | "ru" | "jbuilder"
+    ) {
+        FileKind::Ruby
     } else {
         FileKind::Other
     }
@@ -878,6 +884,180 @@ fn resolve_rust_import(
     }
 }
 
+const MAX_AMBIGUOUS_RUBY_DEFINITIONS: usize = 2;
+
+#[derive(Default)]
+struct RubyIndex<'a> {
+    constants: HashMap<&'a str, Vec<&'a str>>,
+    lib_files: HashMap<&'a str, &'a str>,
+}
+
+fn ruby_index_of<'a>(paths: &'a [String], exported: &'a BTreeMap<String, BTreeMap<String, usize>>) -> RubyIndex<'a> {
+    let mut index = RubyIndex::default();
+    for path in paths {
+        if !matches!(file_kind(path), FileKind::Ruby) {
+            continue;
+        }
+        let key = match path.rfind("/lib/") {
+            Some(idx) => Some(&path[idx + 5..]),
+            None => path.strip_prefix("lib/"),
+        };
+        if let Some(key) = key.and_then(|key| key.strip_suffix(".rb")) {
+            index.lib_files.entry(key).or_insert(path.as_str());
+        }
+    }
+    for (path, names) in exported {
+        if !matches!(file_kind(path), FileKind::Ruby) {
+            continue;
+        }
+        for name in names.keys() {
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                index.constants.entry(name.as_str()).or_default().push(path.as_str());
+            }
+        }
+    }
+    index
+}
+
+fn ruby_underscore(constant: &str) -> String {
+    let chars: Vec<char> = constant.chars().collect();
+    let mut out = String::with_capacity(constant.len() + 4);
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == ':' {
+            if !out.ends_with('/') {
+                out.push('/');
+            }
+            continue;
+        }
+        if ch.is_ascii_uppercase() {
+            let prev = if i > 0 { chars[i - 1] } else { ':' };
+            let next_lower = chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_lower) {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn ruby_definition_files<'a>(constant: &str, index: &RubyIndex<'a>) -> Vec<&'a str> {
+    let Some(files) = index.constants.get(constant) else {
+        return Vec::new();
+    };
+    if files.len() == 1 {
+        return files.clone();
+    }
+    let conventional = format!("{}.rb", ruby_underscore(constant));
+    let nested = format!("/{conventional}");
+    let by_convention: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|path| *path == conventional || path.ends_with(&nested))
+        .collect();
+    if !by_convention.is_empty() {
+        by_convention
+    } else if files.len() <= MAX_AMBIGUOUS_RUBY_DEFINITIONS {
+        files.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+fn resolve_ruby_constant(
+    nesting: &str,
+    reference: &str,
+    called: &[String],
+    from: &str,
+    index: &RubyIndex<'_>,
+    exported: &BTreeMap<String, BTreeMap<String, usize>>,
+) -> Vec<(String, Vec<String>)> {
+    let (absolute, reference) = match reference.strip_prefix("::") {
+        Some(rest) => (true, rest),
+        None => (false, reference),
+    };
+    let scopes: Vec<&str> = if absolute || nesting.is_empty() {
+        Vec::new()
+    } else {
+        nesting.split("::").collect()
+    };
+    let segments: Vec<&str> = reference.split("::").collect();
+
+    for kept in (1..=segments.len()).rev() {
+        let tail = segments[..kept].join("::");
+        for depth in (0..=scopes.len()).rev() {
+            let candidate = if depth == 0 {
+                tail.clone()
+            } else {
+                format!("{}::{tail}", scopes[..depth].join("::"))
+            };
+            let files = ruby_definition_files(&candidate, index);
+            if files.is_empty() {
+                continue;
+            }
+            return files
+                .into_iter()
+                .filter(|path| *path != from)
+                .map(|path| {
+                    let mut names = vec![candidate.clone()];
+                    if let Some(symbols) = exported.get(path) {
+                        let mut outer = candidate.as_str();
+                        while let Some((scope, _)) = outer.rsplit_once("::") {
+                            if symbols.contains_key(scope) {
+                                names.push(scope.to_owned());
+                            }
+                            outer = scope;
+                        }
+                        if kept == segments.len() {
+                            for name in called {
+                                if symbols.contains_key(name) && !names.contains(name) {
+                                    names.push(name.clone());
+                                }
+                            }
+                        }
+                    }
+                    (path.to_owned(), names)
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn resolve_ruby_import(
+    stmt: &ImportStmt,
+    from: &str,
+    tracked: &HashSet<&str>,
+    index: &RubyIndex<'_>,
+    exported: &BTreeMap<String, BTreeMap<String, usize>>,
+) -> Vec<(String, Vec<String>)> {
+    if let Some(rest) = stmt.specifier.strip_prefix(lang::ruby::CONST_PREFIX) {
+        let (nesting, reference) = rest.split_once('|').unwrap_or(("", rest));
+        return resolve_ruby_constant(nesting, reference, &stmt.names, from, index, exported);
+    }
+
+    let target = if stmt.specifier.starts_with('.') {
+        normalize_rel_path(dirname_of(from), &stmt.specifier).and_then(|path| {
+            let with_ext = format!("{path}.rb");
+            if tracked.contains(with_ext.as_str()) {
+                Some(with_ext)
+            } else {
+                tracked.contains(path.as_str()).then_some(path)
+            }
+        })
+    } else {
+        let key = stmt.specifier.strip_suffix(".rb").unwrap_or(&stmt.specifier);
+        index.lib_files.get(key).map(|path| (*path).to_owned())
+    };
+
+    match target {
+        Some(path) if path != from => vec![(path, stmt.names.clone())],
+        _ => Vec::new(),
+    }
+}
+
 struct ParsedFile {
     path: String,
     exports: Vec<ExportedSymbol>,
@@ -917,6 +1097,9 @@ pub fn graph_of(root: &Path, paths: &[String]) -> Graph {
         graph.exported.insert(file.path.clone(), sym_map);
     }
 
+    let exported = graph.exported.clone();
+    let ruby_index = ruby_index_of(paths, &exported);
+
     for file in parsed {
         let mut statements = Vec::new();
         let kind = file_kind(&file.path);
@@ -953,6 +1136,16 @@ pub fn graph_of(root: &Path, paths: &[String]) -> Graph {
                                 });
                             }
                         }
+                    }
+                }
+                FileKind::Ruby => {
+                    for (target, names) in resolve_ruby_import(stmt, &file.path, &tracked, &ruby_index, &exported) {
+                        statements.push(Statement {
+                            target,
+                            names,
+                            reexport: false,
+                            line: stmt.line,
+                        });
                     }
                 }
                 FileKind::Other => {}
@@ -1078,15 +1271,21 @@ pub fn importers_of(graph: &Graph, file: &str) -> Vec<Edge> {
     edges.into_iter().map(|(path, names)| Edge { path, names }).collect()
 }
 
+pub fn names_symbol(exported: &str, asked: &str) -> bool {
+    exported == asked || exported.strip_suffix(asked).is_some_and(|scope| scope.ends_with("::"))
+}
+
 pub fn definitions_of(graph: &Graph, name: &str) -> Vec<Definition> {
-    graph
-        .exported
-        .iter()
-        .filter_map(|(path, names)| {
-            names.get(name).map(|&line| Definition {
-                path: path.clone(),
-                line,
-            })
-        })
-        .collect()
+    let mut found = Vec::new();
+    for (path, names) in &graph.exported {
+        for (exported, &line) in names {
+            if names_symbol(exported, name) {
+                found.push(Definition {
+                    path: path.clone(),
+                    line,
+                });
+            }
+        }
+    }
+    found
 }

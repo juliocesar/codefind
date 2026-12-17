@@ -1,4 +1,4 @@
-//! Product-agnostic tests for import graph resolution, tsconfig path aliases, Rust modules, and --near CLI output.
+//! Product-agnostic tests for import graph resolution, tsconfig path aliases, Rust modules, Ruby constants, and --near CLI output.
 
 use codefind::graph::{Definition, Edge, definitions_of, graph_of, importers_of, imports_of};
 use std::fs;
@@ -462,6 +462,127 @@ fn cli_near_formats_file_symbol_and_tests_filter() {
         String::from_utf8(missing_out.stdout).expect("utf8"),
         "No tracked code file or exported symbol named nonexistentSymbol.\n"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolves_ruby_constant_references_and_requires_to_defining_files() {
+    let dir = make_temp_dir("ruby");
+    let paths = write_tree(
+        &dir,
+        &[
+            ("app/models/application_record.rb", "class ApplicationRecord; end\n"),
+            (
+                "app/models/courier.rb",
+                "module Courier\n  def self.table_name_prefix; end\nend\n",
+            ),
+            (
+                "app/models/courier/parcel.rb",
+                "module Courier\n  class Parcel < ApplicationRecord\n    STATUSES = %w[draft paid].freeze\n    scope :delayed, -> { where(paid: false) }\n    def self.build(attrs); end\n    def charge!; end\n  end\nend\n",
+            ),
+            (
+                "app/models/courier/reroute.rb",
+                "module Courier\n  class Reroute\n    def call(id)\n      Parcel.delayed\n      Parcel.where(id: id)\n      Parcel::STATUSES\n    end\n  end\nend\n",
+            ),
+            (
+                "app/services/route_planner.rb",
+                "require_relative \"../../lib/tracking_client\"\nrequire \"ledger\"\nrequire \"json\"\n\nclass RoutePlanner\n  def run\n    Courier::Parcel.build({})\n    Courier.table_name_prefix\n    String.new\n    TrackingClient.new\n  end\nend\n",
+            ),
+            ("lib/courier_ext.rb", "module Courier\n  EXT = 1\nend\n"),
+            ("lib/courier_more.rb", "module Courier\n  MORE = 1\nend\n"),
+            ("lib/ledger.rb", "module Ledger\n  VERSION = \"1\"\nend\n"),
+            ("lib/tracking_client.rb", "class TrackingClient; end\n"),
+            (
+                "spec/models/courier/parcel_spec.rb",
+                "RSpec.describe Courier::Parcel do\nend\n",
+            ),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+    let parcel = "app/models/courier/parcel.rb";
+
+    assert_eq!(
+        imports_of(&graph, "app/services/route_planner.rb"),
+        vec![
+            edge("app/models/courier.rb", &["Courier", "table_name_prefix"]),
+            edge(parcel, &["Courier::Parcel", "build"]),
+            edge("lib/ledger.rb", &["*"]),
+            edge("lib/tracking_client.rb", &["*", "TrackingClient"]),
+        ]
+    );
+    assert_eq!(
+        imports_of(&graph, "app/models/courier/reroute.rb"),
+        vec![edge(
+            parcel,
+            &["Courier::Parcel", "delayed", "Courier::Parcel::STATUSES"]
+        )]
+    );
+    assert_eq!(
+        importers_of(&graph, parcel),
+        vec![
+            edge(
+                "app/models/courier/reroute.rb",
+                &["Courier::Parcel", "delayed", "Courier::Parcel::STATUSES"]
+            ),
+            edge("app/services/route_planner.rb", &["Courier::Parcel", "build"]),
+            edge("spec/models/courier/parcel_spec.rb", &["Courier::Parcel"]),
+        ]
+    );
+
+    let class_def = vec![Definition {
+        path: parcel.to_owned(),
+        line: 2,
+    }];
+    assert_eq!(definitions_of(&graph, "Parcel"), class_def);
+    assert_eq!(definitions_of(&graph, "Courier::Parcel"), class_def);
+    assert_eq!(
+        definitions_of(&graph, "charge!"),
+        vec![Definition {
+            path: parcel.to_owned(),
+            line: 6,
+        }]
+    );
+    assert_eq!(graph.unresolved, 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ruby_reopened_constants_prefer_the_conventional_path_and_drop_wide_ambiguity() {
+    let dir = make_temp_dir("ruby-ambiguity");
+    let paths = write_tree(
+        &dir,
+        &[
+            ("a/one.rb", "class Twin; end\n"),
+            ("b/two.rb", "class Twin; end\n"),
+            ("x/first.rb", "class Triple; end\n"),
+            ("x/second.rb", "class Triple; end\n"),
+            ("x/third.rb", "class Triple; end\n"),
+            ("lib/http_client.rb", "class HTTPClient; end\n"),
+            ("m/patch_one.rb", "class HTTPClient; end\n"),
+            ("m/patch_two.rb", "class HTTPClient; end\n"),
+            ("lib/s3_client.rb", "module Storage\n  class S3Client; end\nend\n"),
+            (
+                "app/caller.rb",
+                "class Caller\n  def run\n    Twin.new\n    Triple.new\n    HTTPClient.new\n    Storage::S3Client.new\n    Storage::Missing\n    Caller\n  end\nend\n",
+            ),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+    assert_eq!(
+        imports_of(&graph, "app/caller.rb"),
+        vec![
+            edge("a/one.rb", &["Twin"]),
+            edge("b/two.rb", &["Twin"]),
+            edge("lib/http_client.rb", &["HTTPClient"]),
+            edge("lib/s3_client.rb", &["Storage::S3Client"]),
+        ]
+    );
+    assert!(importers_of(&graph, "x/first.rb").is_empty());
+    assert!(importers_of(&graph, "m/patch_one.rb").is_empty());
 
     let _ = fs::remove_dir_all(&dir);
 }
