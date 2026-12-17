@@ -586,3 +586,172 @@ fn ruby_reopened_constants_prefer_the_conventional_path_and_drop_wide_ambiguity(
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolves_python_absolute_relative_package_and_submodule_imports() {
+    let dir = make_temp_dir("python");
+    let paths = write_tree(
+        &dir,
+        &[
+            (
+                "orchard/__init__.py",
+                "from .arbor import Arbor\nfrom . import nursery\n\n__all__ = [\"Arbor\", \"nursery\"]\n",
+            ),
+            (
+                "orchard/arbor.py",
+                "class Arbor:\n    pass\n\n\ndef prune():\n    pass\n",
+            ),
+            ("orchard/nursery/__init__.py", "from .catalog import Catalog\n"),
+            (
+                "orchard/nursery/catalog.py",
+                "LIMIT = 3\n\n\nclass Catalog:\n    pass\n",
+            ),
+            ("orchard/soil.pyi", "class Acidity: ...\n"),
+            (
+                "orchard/irrigation.py",
+                "import os\nimport orchard.nursery.catalog\nfrom orchard.arbor import Arbor, prune\nfrom .nursery import Catalog\nfrom . import nursery\nfrom .soil import Acidity\n\n\ndef water():\n    pass\n",
+            ),
+            (
+                "tools/report.py",
+                "import json\nimport tally\nfrom orchard import Arbor\nfrom orchard.nursery.catalog import LIMIT as cap\nfrom orchard.compost import Heap\nfrom plots import beds\nfrom plots.beds import Bed\n",
+            ),
+            ("tools/tally.py", "def count():\n    pass\n"),
+            ("plots/beds.py", "class Bed:\n    pass\n"),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+
+    assert_eq!(
+        imports_of(&graph, "orchard/irrigation.py"),
+        vec![
+            edge("orchard/arbor.py", &["Arbor", "prune"]),
+            edge("orchard/nursery/__init__.py", &["*"]),
+            edge("orchard/nursery/catalog.py", &["*", "Catalog"]),
+            edge("orchard/soil.pyi", &["Acidity"]),
+        ]
+    );
+    assert_eq!(
+        imports_of(&graph, "tools/report.py"),
+        vec![
+            edge("orchard/arbor.py", &["Arbor"]),
+            edge("orchard/nursery/catalog.py", &["LIMIT"]),
+            edge("plots/beds.py", &["*", "Bed"]),
+            edge("tools/tally.py", &["*"]),
+        ]
+    );
+    assert_eq!(
+        importers_of(&graph, "orchard/arbor.py"),
+        vec![
+            edge("orchard/irrigation.py", &["Arbor", "prune"]),
+            edge("tools/report.py", &["Arbor"]),
+        ]
+    );
+    assert_eq!(
+        definitions_of(&graph, "Arbor"),
+        vec![Definition {
+            path: "orchard/arbor.py".to_owned(),
+            line: 1,
+        }]
+    );
+    assert_eq!(graph.unresolved, 1);
+}
+
+#[test]
+fn python_imports_resolve_from_nested_source_roots_but_not_from_inside_packages() {
+    let dir = make_temp_dir("python-roots");
+    let paths = write_tree(
+        &dir,
+        &[
+            ("services/planner/src/almanac/__init__.py", ""),
+            ("services/planner/src/almanac/moon.py", "def phase():\n    pass\n"),
+            (
+                "services/planner/src/almanac/tide.py",
+                "import redis\nfrom almanac.moon import phase\n\n\ndef level():\n    pass\n",
+            ),
+            ("services/planner/src/almanac/redis.py", "def connect():\n    pass\n"),
+            (
+                "services/planner/tests/test_tide.py",
+                "from almanac.tide import level\nfrom ... import nowhere\n",
+            ),
+            ("services/ledger/almanac/moon.py", "def phase():\n    pass\n"),
+            ("services/ledger/run.py", "from almanac.moon import phase\n"),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+
+    assert_eq!(
+        imports_of(&graph, "services/planner/src/almanac/tide.py"),
+        vec![edge("services/planner/src/almanac/moon.py", &["phase"])]
+    );
+    assert_eq!(
+        imports_of(&graph, "services/planner/tests/test_tide.py"),
+        vec![edge("services/planner/src/almanac/tide.py", &["level"])]
+    );
+    assert_eq!(
+        imports_of(&graph, "services/ledger/run.py"),
+        vec![edge("services/ledger/almanac/moon.py", &["phase"])]
+    );
+    assert_eq!(graph.unresolved, 1);
+}
+
+#[test]
+fn python_edge_cases_root_relative_partial_names_precedence_and_star_imports() {
+    let dir = make_temp_dir("python-edges");
+    let paths = write_tree(
+        &dir,
+        &[
+            (
+                "main.py",
+                "from . import helpers\nfrom plots import beds, Missing\nfrom nursery import Hidden\n",
+            ),
+            ("helpers.py", "def assist():\n    pass\n"),
+            ("plots/beds.py", "class Bed:\n    pass\n"),
+            ("plots/rows.py", "from .. import helpers\nfrom .beds import *\n"),
+            (
+                "nursery/__init__.py",
+                "from . import stock\nfrom .stock import Sapling as Young\n",
+            ),
+            (
+                "nursery/stock.py",
+                "class Hidden:\n    pass\n\n\nclass Sapling:\n    pass\n",
+            ),
+            ("orchard.py", "LEGACY = True\n"),
+            ("orchard/__init__.py", "from .arbor import Arbor\n"),
+            ("orchard/arbor.py", "import orchard\n\n\nclass Arbor:\n    pass\n"),
+            ("survey.py", "from orchard import Arbor\nfrom nursery import *\n"),
+        ],
+    );
+
+    let graph = graph_of(&dir, &paths);
+
+    assert_eq!(
+        imports_of(&graph, "main.py"),
+        vec![
+            edge("helpers.py", &["*"]),
+            edge("nursery/__init__.py", &["Hidden"]),
+            edge("plots/beds.py", &["*"]),
+        ]
+    );
+    assert_eq!(
+        imports_of(&graph, "plots/rows.py"),
+        vec![edge("helpers.py", &["*"]), edge("plots/beds.py", &["*"])]
+    );
+    assert_eq!(
+        imports_of(&graph, "survey.py"),
+        vec![
+            edge("nursery/__init__.py", &["*"]),
+            edge("orchard/arbor.py", &["Arbor"])
+        ]
+    );
+    assert_eq!(
+        imports_of(&graph, "orchard/arbor.py"),
+        vec![edge("orchard/__init__.py", &["*"])]
+    );
+    assert_eq!(
+        importers_of(&graph, "nursery/stock.py"),
+        vec![edge("nursery/__init__.py", &["*"])]
+    );
+    assert_eq!(graph.unresolved, 0);
+}
