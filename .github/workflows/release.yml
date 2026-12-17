@@ -72,19 +72,26 @@ jobs:
             --generate-notes
       - name: Update Homebrew tap
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
-          if [ -z "${TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_GITHUB_TOKEN is not set, skipping automatic tap update"
+          if [ -z "${TAP_DEPLOY_KEY:-}" ]; then
+            echo "HOMEBREW_TAP_DEPLOY_KEY is not set, skipping automatic tap update"
             exit 0
           fi
+          # Write-enabled deploy key on juliocesar/homebrew-tap, scoped to that repo only.
+          SSH_DIR="$RUNNER_TEMP/tap-ssh"
+          mkdir -m 700 "$SSH_DIR"
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$SSH_DIR/key"
+          chmod 600 "$SSH_DIR/key"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$SSH_DIR/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $SSH_DIR/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts"
           VERSION="${GITHUB_REF_NAME#v}"
           DARWIN_ARM64=$(awk '/codefind_darwin_arm64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
           DARWIN_AMD64=$(awk '/codefind_darwin_amd64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
           LINUX_ARM64=$(awk '/codefind_linux_arm64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
           LINUX_AMD64=$(awk '/codefind_linux_amd64\.tar\.gz$/ {print $1}' artifacts/checksums.txt)
 
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/juliocesar/homebrew-tap.git" tap
+          git clone git@github.com:juliocesar/homebrew-tap.git tap
           mkdir -p tap/Formula
           cat > tap/Formula/codefind.rb <<EOF
           class Codefind < Formula
