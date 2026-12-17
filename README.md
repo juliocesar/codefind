@@ -4,6 +4,59 @@ Fast local code and docs search for coding agents and developers. One Rust binar
 
 `codefind` ranks a git repository's tracked source files and markdown documentation by domain terms, symbols, paths, and code bodies. It also traces import neighbourhoods through barrel re-exports and `tsconfig.json` aliases, outlines folders in one shot, and extracts opening file headers.
 
+## Install
+
+### Install script (macOS and Linux)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/juliocesar/codefind/main/install.sh | sh
+```
+
+It downloads the prebuilt binary for your OS and architecture from the latest GitHub Release, checks it against the release's `checksums.txt`, and installs it to `~/.local/bin`. Set `CODEFIND_INSTALL_DIR` to install somewhere else, or `CODEFIND_VERSION` (such as `v0.2.0`) to pin a release. Linux binaries are statically linked, so they run on any distro.
+
+### Homebrew (macOS and Linux)
+
+```bash
+brew install juliocesar/tap/codefind
+```
+
+### Cargo
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads the same prebuilt binary instead of compiling:
+
+```bash
+cargo binstall codefind
+```
+
+Or compile it from crates.io, which needs Rust 1.99.1 or newer and a C compiler:
+
+```bash
+cargo install codefind --locked
+```
+
+### Build from source
+
+Prerequisites:
+
+- Rust toolchain via [rustup](https://rustup.rs) (pinned to `1.99.1` in `rust-toolchain.toml`, with `rustfmt` and `clippy`)
+- `git` on `PATH` (used to list tracked files via `git ls-files`)
+- A C compiler (Xcode Command Line Tools on macOS, `cc` on Linux) for compiling bundled SQLite and `tree-sitter` grammars
+
+```bash
+git clone https://github.com/juliocesar/codefind.git
+cd codefind
+cargo install --path . --locked
+```
+
+Or build the release binary and link it onto `PATH`:
+
+```bash
+cargo build --release --locked
+ln -sf "$(pwd)/target/release/codefind" ~/.local/bin/codefind
+```
+
+The first release build compiles bundled SQLite and the seven `tree-sitter` grammars (~15 to 30 seconds on Apple Silicon). Incremental rebuilds after editing `src/` take a few seconds.
+
 ## Why not just let an LLM use grep?
 
 `rg` and `grep` are unbeatable when you already know the exact literal string or regex you want. Keep using them for that.
@@ -201,6 +254,16 @@ $ codefind --headers-json src/auth/session.ts
 [{"path":"src/auth/session.ts","header":"Mints and verifies signed session cookies with sliding expiration.","firstSentence":"Mints and verifies signed session cookies with sliding expiration."}]
 ```
 
+## Repo-local cache
+
+To store the index inside a repository at `.cache/codefind.db` instead of the OS temp directory, add `.cache/` to that repository's `.gitignore`:
+
+```gitignore
+.cache/
+```
+
+`codefind` detects that `.cache/codefind.db` is ignored and stores its index there automatically.
+
 ## Sample instructions for `AGENTS.md` / `CLAUDE.md`
 
 Copy and paste this into your repository's `AGENTS.md` or `CLAUDE.md` so coding agents reach for `codefind` before running broad `grep` searches or opening files at random:
@@ -228,47 +291,6 @@ Every source file opens with a header comment whose first sentence says what it 
 
 You can enforce that convention in CI with `codefind --headers-json` (which returns `path`, `header`, and `firstSentence` for every tracked file in one fast call).
 
-## Install
-
-### Homebrew (macOS and Linux)
-
-```bash
-brew install juliocesar/tap/codefind
-```
-
-### Build from source
-
-Prerequisites:
-
-- Rust toolchain via [rustup](https://rustup.rs) (pinned to `1.99.1` in `rust-toolchain.toml`, with `rustfmt` and `clippy`)
-- `git` on `PATH` (used to list tracked files via `git ls-files`)
-- A C compiler (Xcode Command Line Tools on macOS, `cc` on Linux) for compiling bundled SQLite and `tree-sitter` grammars
-
-```bash
-git clone https://github.com/juliocesar/codefind.git
-cd codefind
-cargo install --path . --locked
-```
-
-Or build the release binary and link it onto `PATH`:
-
-```bash
-cargo build --release --locked
-ln -sf "$(pwd)/target/release/codefind" ~/.local/bin/codefind
-```
-
-The first release build compiles bundled SQLite and the seven `tree-sitter` grammars (~15 to 30 seconds on Apple Silicon). Incremental rebuilds after editing `src/` take a few seconds.
-
-### Optional repo-local cache
-
-To store the index inside a repository at `.cache/codefind.db` instead of the OS temp directory, add `.cache/` to that repository's `.gitignore`:
-
-```gitignore
-.cache/
-```
-
-`codefind` detects that `.cache/codefind.db` is ignored and stores its index there automatically.
-
 ## Development
 
 ```bash
@@ -288,6 +310,12 @@ Language support lives behind one table in `src/lang/mod.rs`:
 2. Create `src/lang/<lang>.rs` implementing `extract_exports` and `extract_imports`.
 3. Register the extensions and language entry in `SPECS` inside `src/lang/mod.rs`.
 4. Add synthetic fixture tests in `tests/lang_test.rs`.
+
+### Releasing
+
+Bump `version` in `Cargo.toml`, commit, then push a matching `vX.Y.Z` tag. The release workflow builds the macOS and static musl Linux binaries, publishes the GitHub Release, updates the Homebrew tap, and publishes the crate to crates.io. A tag that doesn't match `Cargo.toml` fails before anything is released.
+
+crates.io publishing uses [trusted publishing](https://crates.io/docs/trusted-publishing), so no token is stored. It needs a one-time setup: after the crate's first manual `cargo publish`, add `juliocesar/codefind` with workflow `release.yml` under the crate's Trusted Publishing settings on crates.io.
 
 ## License
 
