@@ -10,6 +10,12 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+// musl's malloc serialises parallel indexing (8x slower cold index than glibc), so musl builds
+// swap in mimalloc, whose `override` feature also covers SQLite's and tree-sitter's C allocations.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const HELP: &str = "\
 codefind <words...> [--in <path>] [--code | --docs] [--limit <n>] [--full] [--root <dir>] [--cache <path>]
 codefind --near <file or symbol> [--tests] [--full] [--root <dir>] [--cache <path>]
